@@ -7,4 +7,4 @@ RUN pip install --no-cache-dir -r requirements-render.txt
 COPY encoder.py .
 COPY render_benchmark.py .
 EXPOSE 10000
-CMD ["sh","-c","uvicorn render_benchmark:app --host 0.0.0.0 --port \${PORT:-10000}"]
+CMD ["sh","-c","uvicorn render_benchmark:app --host 0.0.0.0 --port ${PORT:-10000}"]
