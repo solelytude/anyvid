@@ -1,15 +1,20 @@
+import asyncio
+import tempfile
 import unittest
+from pathlib import Path
 
 from encoder import (
     AUDIO_BITRATE_BPS,
     calculate_bitrate_plan,
+    encode_profile1,
     motion_multiplier,
+    probe_video,
 )
 
 
 class ProfileOnePlanningTests(unittest.TestCase):
     def test_default_target_is_approximately_800_kib_for_30_seconds(self):
-        plan = calculate_bitrate_plan(30, has_audio=True, motion_score=0.05)
+        plan = calculate_bitrate_plan(30, has_audio=True, motion_score=None)
         self.assertEqual(plan.target_bytes, 800 * 1024)
         self.assertGreater(plan.video_bitrate_bps, 150_000)
         self.assertLess(plan.video_bitrate_bps, 220_000)
@@ -40,6 +45,45 @@ class ProfileOnePlanningTests(unittest.TestCase):
         self.assertEqual(motion_multiplier(0.01), 0.90)
         self.assertEqual(motion_multiplier(0.05), 1.05)
         self.assertEqual(motion_multiplier(0.20), 1.20)
+
+
+class ProfileOneFfmpegIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_two_pass_h264_opus_keeps_240p_source_at_original_size(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            folder = Path(temporary_dir)
+            source = folder / "source.mp4"
+            output = folder / "encoded.mp4"
+
+            process = await asyncio.create_subprocess_exec(
+                "ffmpeg",
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=426x240:rate=24",
+                "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+                "-t", "3",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest",
+                str(source),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await process.communicate()
+            self.assertEqual(
+                process.returncode,
+                0,
+                stderr.decode("utf-8", errors="replace"),
+            )
+
+            await encode_profile1(
+                str(source),
+                str(output),
+                use_two_pass=True,
+                target_kib_per_30_seconds=800,
+            )
+            result = await probe_video(str(output))
+
+            self.assertEqual((result.width, result.height), (426, 240))
+            self.assertTrue(result.has_audio)
+            self.assertGreater(output.stat().st_size, 0)
 
 
 if __name__ == "__main__":
