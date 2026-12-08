@@ -1,4 +1,5 @@
 import asyncio
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -80,10 +81,29 @@ class ProfileOneFfmpegIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 target_kib_per_30_seconds=800,
             )
             result = await probe_video(str(output))
-
             self.assertEqual((result.width, result.height), (426, 240))
             self.assertTrue(result.has_audio)
             self.assertGreater(output.stat().st_size, 0)
+
+            inspect = await asyncio.create_subprocess_exec(
+                "ffprobe", "-v", "error",
+                "-show_entries", "stream=codec_name",
+                "-of", "json", str(output),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            inspect_stdout, inspect_stderr = await inspect.communicate()
+            self.assertEqual(
+                inspect.returncode,
+                0,
+                inspect_stderr.decode("utf-8", errors="replace"),
+            )
+            codecs = {
+                stream["codec_name"]
+                for stream in json.loads(inspect_stdout.decode("utf-8"))["streams"]
+            }
+            self.assertIn("h264", codecs)
+            self.assertIn("opus", codecs)
 
 
 if __name__ == "__main__":
