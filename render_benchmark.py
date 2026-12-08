@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio, os, shutil, subprocess, tempfile, threading, time, uuid
 from pathlib import Path
 from typing import Any
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Request
+from starlette.datastructures import UploadFile as StarletteUploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from encoder import EncodingError, encode_profile1, probe_video
 
@@ -85,7 +86,7 @@ async def health() -> dict[str, Any]:
             "memory_limit_bytes":cg("/sys/fs/cgroup/memory.max")}
 
 @app.post("/api/upload")
-async def upload(request: Request, file: UploadFile = File(...)) -> dict[str, Any]:
+async def upload(request: Request) -> dict[str, Any]:
     authorize(request)
     length = request.headers.get("content-length")
     if length:
@@ -93,6 +94,10 @@ async def upload(request: Request, file: UploadFile = File(...)) -> dict[str, An
             if int(length) > MAX_UPLOAD_BYTES + 1024*1024:
                 raise HTTPException(413, "حجم درخواست بیش از حد مجاز است.")
         except ValueError as exc: raise HTTPException(400, "Content-Length نامعتبر است.") from exc
+    form = await request.form()
+    file = form.get("file")
+    if not isinstance(file, StarletteUploadFile):
+        raise HTTPException(400, "فایل آپلودشده دریافت نشد.")
     uid = uuid.uuid4().hex
     ext = Path(file.filename or "video.mp4").suffix.lower()
     if ext not in {".mp4",".m4v",".mov",".mkv",".webm",".avi",".3gp"}: ext = ".video"
