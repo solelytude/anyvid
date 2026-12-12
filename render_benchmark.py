@@ -1,10 +1,12 @@
 """Isolated browser-upload benchmark using AnyVid's real profile-1 encoder."""
 from __future__ import annotations
-import asyncio, os, shutil, subprocess, tempfile, threading, time, uuid
+import asyncio, ipaddress, os, shutil, socket, subprocess, tempfile, threading, time, uuid
+from urllib.parse import urljoin, urlsplit
 from pathlib import Path
 from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from starlette.datastructures import UploadFile as StarletteUploadFile
+import httpx
 from fastapi.responses import HTMLResponse, JSONResponse
 from encoder import EncodingError, encode_profile1, probe_video
 
@@ -25,28 +27,39 @@ active_job_id: str | None = None
 PAGE = r"""<!doctype html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AnyVid Render Benchmark</title>
 <style>
-:root{color-scheme:dark;font-family:Segoe UI,Tahoma,sans-serif;background:#17191c;color:#e8e9eb}*{box-sizing:border-box}body{margin:0;padding:28px 16px;display:flex;justify-content:center}main{width:min(720px,100%)}h1{font-size:23px}.panel{background:#22262b;border:1px solid #383e46;border-radius:12px;padding:18px;margin:16px 0}p{color:#aeb4bc;line-height:1.8}.small{font-size:12px;color:#929ba6}label{display:block;margin:10px 0 7px}input{width:100%;padding:12px;border:1px solid #444c56;border-radius:8px;background:#171a1e;color:#eee}button{border:0;border-radius:8px;padding:11px 16px;background:#a9e7a2;color:#142014;font-weight:650;cursor:pointer;margin:8px 5px 0 0}button.secondary{background:#3a424c;color:#f1f3f5}button:disabled{opacity:.45}.status{white-space:pre-wrap;line-height:1.8;margin-top:12px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.metric{background:#191d21;padding:12px;border-radius:8px}.metric span{display:block;color:#9da6b1;font-size:12px}.metric strong{display:block;font-size:18px;margin-top:5px}.hidden{display:none}
+:root{color-scheme:dark;font-family:Segoe UI,Tahoma,sans-serif;background:#17191c;color:#e8e9eb}*{box-sizing:border-box}body{margin:0;padding:28px 16px;display:flex;justify-content:center}main{width:min(720px,100%)}h1{font-size:23px}.panel{background:#22262b;border:1px solid #383e46;border-radius:12px;padding:18px;margin:16px 0}p{color:#aeb4bc;line-height:1.8}.small{font-size:12px;color:#929ba6}label{display:block;margin:10px 0 7px}input{width:100%;padding:12px;border:1px solid #444c56;border-radius:8px;background:#171a1e;color:#eee}button{border:0;border-radius:8px;padding:11px 16px;background:#a9e7a2;color:#142014;font-weight:650;cursor:pointer;margin:8px 5px 0 0}button.secondary{background:#3a424c;color:#f1f3f5}button:disabled{opacity:.45}.status{white-space:pre-wrap;line-height:1.8;margin-top:12px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.metric{background:#191d21;padding:12px;border-radius:8px}.metric span{display:block;color:#9da6b1;font-size:12px}.metric strong{display:block;font-size:18px;margin-top:5px}.hidden{display:none}.or{text-align:center;color:#8f98a3;margin:14px 0}
 </style></head><body><main>
 <h1>AnyVid — آزمایش قدرت پردازش Render</h1>
-<p>ویدئو را مستقیماً از کامپیوتر خود در این صفحه آپلود کنید. فایل فقط موقتاً روی Render ذخیره می‌شود.</p>
-<div class="panel"><label>رمز آزمایش (BENCHMARK_TOKEN)</label><input id="token" type="password" autocomplete="off" placeholder="رمز تنظیم‌شده در Render">
-<label>انتخاب ویدئو (حداکثر ۲۵ مگابایت)</label><input id="file" type="file" accept="video/*,.mp4,.mov,.mkv,.webm,.m4v">
-<button id="upload">آپلود و بررسی ویدئو</button><div id="uploadStatus" class="status"></div></div>
-<div id="videoPanel" class="panel hidden"><strong>مشخصات ویدئوی آپلودشده</strong><div id="videoInfo" class="status"></div>
+<p>ویدئو را یا از کامپیوتر انتخاب کن یا لینک مستقیم آن را وارد کن. فایل فقط موقتاً روی Render ذخیره می‌شود.</p>
+<div class="panel">
+<label>رمز آزمایش (BENCHMARK_TOKEN)</label><input id="token" type="password" autocomplete="off" placeholder="رمز تنظیم‌شده در Render">
+<label>آپلود از کامپیوتر (حداکثر ۲۵ مگابایت)</label><input id="file" type="file" accept="video/*,.mp4,.mov,.mkv,.webm,.m4v">
+<button id="upload">آپلود فایل انتخاب‌شده</button>
+<div class="or">— یا —</div>
+<label>لینک مستقیم ویدئو (HTTPS)</label><input id="remoteUrl" type="url" inputmode="url" placeholder="https://example.com/video.mp4" dir="ltr">
+<button id="remote" class="secondary">دریافت ویدئو از لینک</button>
+<div id="uploadStatus" class="status"></div>
+<p class="small">لینک باید بدون نیاز به ورود به حساب کاربری، مستقیماً فایل را ارائه کند. لینک‌های دارای توکن محرمانه، به‌ویژه لینک دانلود تلگرام که Bot Token داخل آن است، وارد نکن.</p>
+</div>
+<div id="videoPanel" class="panel hidden"><strong>مشخصات ویدئوی دریافت‌شده</strong><div id="videoInfo" class="status"></div>
 <p class="small">هر دو آزمایش از تابع واقعی encode_profile1 در encoder.py استفاده می‌کنند و تنظیمات اصلی انکودر تغییر نمی‌کنند.</p>
 <button id="single">آزمایش تک‌گذره‌ای</button><button id="two" class="secondary">آزمایش دوگذره‌ای</button><button id="delete" class="secondary">حذف فایل ورودی</button>
 <div id="jobStatus" class="status"></div><div id="metrics" class="grid hidden"></div></div>
-<div class="panel"><strong>نکات</strong><p class="small">صفحه را تا پایان انکود باز نگه دارید؛ هر سه ثانیه وضعیت را بررسی می‌کند تا سرویس به‌دلیل بی‌فعالیتی نخوابد. Restart سرویس رایگان ممکن است آزمایش را متوقف کند.</p><p class="small">RAM به‌صورت نمونه‌برداری‌شده و CPU از آمار cgroup محاسبه می‌شود.</p></div>
+<div class="panel"><strong>نکات</strong><p class="small">صفحه را تا پایان دریافت و انکود باز نگه دار؛ هر سه ثانیه وضعیت بررسی می‌شود. Restart سرویس رایگان ممکن است آزمایش را متوقف کند.</p><p class="small">RAM به‌صورت نمونه‌برداری‌شده و CPU از آمار cgroup محاسبه می‌شود.</p></div>
 <script>
 const $=id=>document.getElementById(id);let uploadId=null,jobId=null;
 function auth(){return {'Authorization':'Bearer '+$('token').value.trim()};}
-$('upload').onclick=async()=>{const f=$('file').files[0];if(!f){$('uploadStatus').textContent='ابتدا فایل را انتخاب کنید.';return;}if(f.size>25*1024*1024){$('uploadStatus').textContent='حداکثر حجم ۲۵ مگابایت است.';return;}if(!$('token').value.trim()){ $('uploadStatus').textContent='رمز را وارد کنید.';return;}
-$('upload').disabled=true;$('uploadStatus').textContent='در حال آپلود به Render…';try{const d=new FormData();d.append('file',f);const r=await fetch('/api/upload',{method:'POST',headers:auth(),body:d});const j=await r.json();if(!r.ok)throw Error(j.detail||'Upload failed');uploadId=j.upload_id;$('videoInfo').textContent=j.filename+'\nحجم: '+(j.size_bytes/1048576).toFixed(2)+' MiB\nمدت: '+j.duration_seconds.toFixed(2)+' ثانیه\nابعاد: '+j.width+' × '+j.height+'\nصدا: '+(j.has_audio?'دارد':'ندارد');$('videoPanel').classList.remove('hidden');$('uploadStatus').textContent='آپلود و بررسی موفق بود.';}catch(e){$('uploadStatus').textContent='خطا: '+e.message;}finally{$('upload').disabled=false;}};
-async function start(mode){if(!uploadId)return;$('single').disabled=$('two').disabled=true;$('jobStatus').textContent='در حال شروع…';$('metrics').classList.add('hidden');try{const r=await fetch('/api/run/'+uploadId,{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({mode})});const j=await r.json();if(!r.ok)throw Error(j.detail||'Could not start');jobId=j.job_id;poll();}catch(e){$('jobStatus').textContent='خطا: '+e.message;$('single').disabled=$('two').disabled=false;}}
+function showUpload(j){uploadId=j.upload_id;$('videoInfo').textContent=j.filename+'\nحجم: '+(j.size_bytes/1048576).toFixed(2)+' MiB\nمدت: '+j.duration_seconds.toFixed(2)+' ثانیه\nابعاد: '+j.width+' × '+j.height+'\nصدا: '+(j.has_audio?'دارد':'ندارد');$('videoPanel').classList.remove('hidden');$('uploadStatus').textContent='دریافت و بررسی ویدئو موفق بود.';}
+async function responseJson(r){let j={};try{j=await r.json();}catch{}if(!r.ok)throw Error(j.detail||('HTTP '+r.status));return j;}
+$('upload').onclick=async()=>{const f=$('file').files[0];if(!f){$('uploadStatus').textContent='ابتدا فایل را انتخاب کن.';return;}if(f.size>25*1024*1024){$('uploadStatus').textContent='حداکثر حجم ۲۵ مگابایت است.';return;}if(!$('token').value.trim()){$('uploadStatus').textContent='رمز را وارد کن.';return;}
+$('upload').disabled=true;$('remote').disabled=true;$('uploadStatus').textContent='در حال آپلود فایل به Render…';try{const d=new FormData();d.append('file',f);const r=await fetch('/api/upload',{method:'POST',headers:auth(),body:d});showUpload(await responseJson(r));}catch(e){$('uploadStatus').textContent='خطا: '+e.message;}finally{$('upload').disabled=false;$('remote').disabled=false;}};
+$('remote').onclick=async()=>{const url=$('remoteUrl').value.trim();if(!url){$('uploadStatus').textContent='لینک مستقیم را وارد کن.';return;}if(!$('token').value.trim()){$('uploadStatus').textContent='رمز را وارد کن.';return;}
+$('upload').disabled=true;$('remote').disabled=true;$('uploadStatus').textContent='Render در حال دریافت فایل از لینک است…';try{const r=await fetch('/api/remote-upload',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({url})});showUpload(await responseJson(r));}catch(e){$('uploadStatus').textContent='خطا: '+e.message;}finally{$('upload').disabled=false;$('remote').disabled=false;}};
+async function start(mode){if(!uploadId)return;$('single').disabled=$('two').disabled=true;$('jobStatus').textContent='در حال شروع…';$('metrics').classList.add('hidden');try{const r=await fetch('/api/run/'+uploadId,{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({mode})});const j=await responseJson(r);jobId=j.job_id;poll();}catch(e){$('jobStatus').textContent='خطا: '+e.message;$('single').disabled=$('two').disabled=false;}}
 $('single').onclick=()=>start('single');$('two').onclick=()=>start('two');
-function showMetrics(m){const a=[['زمان انکود',m.wall_seconds.toFixed(2)+' ثانیه'],['سرعت نسبت به زمان ویدئو',m.realtime_factor.toFixed(2)+'×'],['میانگین CPU',m.average_cpu_one_core_percent.toFixed(1)+'% از یک هسته'],['زمان CPU',m.cpu_seconds.toFixed(2)+' ثانیه'],['بیشترین RAM',(m.peak_ram_mb).toFixed(1)+' MiB'],['حجم خروجی',(m.output_bytes/1048576).toFixed(2)+' MiB']];$('metrics').innerHTML=a.map(x=>'<div class="metric"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');$('metrics').classList.remove('hidden');}
-async function poll(){if(!jobId)return;try{const r=await fetch('/api/job/'+jobId,{headers:auth()});const j=await r.json();if(!r.ok)throw Error(j.detail||'Status failed');$('jobStatus').textContent=j.message||j.status;if(j.status==='completed'){showMetrics(j.metrics);$('single').disabled=$('two').disabled=false;jobId=null;return;}if(j.status==='failed'){$('jobStatus').textContent='آزمایش ناموفق:\n'+j.error;$('single').disabled=$('two').disabled=false;jobId=null;return;}}catch(e){$('jobStatus').textContent='خطا: '+e.message;}setTimeout(poll,3000);}
-$('delete').onclick=async()=>{if(!uploadId||!confirm('فایل ورودی حذف شود؟'))return;const r=await fetch('/api/delete/'+uploadId,{method:'DELETE',headers:auth()});const j=await r.json();if(!r.ok){$('jobStatus').textContent=j.detail||'حذف ناموفق';return;}uploadId=null;$('videoPanel').classList.add('hidden');$('uploadStatus').textContent='فایل موقت حذف شد.';};
+function showMetrics(m){const a=[['زمان انکود',m.wall_seconds.toFixed(2)+' ثانیه'],['سرعت نسبت به زمان ویدئو',m.realtime_factor.toFixed(2)+'×'],['میانگین CPU',m.average_cpu_one_core_percent.toFixed(1)+'% از یک هسته'],['زمان CPU',m.cpu_seconds.toFixed(2)+' ثانیه'],['بیشترین RAM',m.peak_ram_mb.toFixed(1)+' MiB'],['حجم خروجی',(m.output_bytes/1048576).toFixed(2)+' MiB']];$('metrics').innerHTML=a.map(x=>'<div class="metric"><span>'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');$('metrics').classList.remove('hidden');}
+async function poll(){if(!jobId)return;try{const r=await fetch('/api/job/'+jobId,{headers:auth()});const j=await responseJson(r);$('jobStatus').textContent=j.message||j.status;if(j.status==='completed'){showMetrics(j.metrics);$('single').disabled=$('two').disabled=false;jobId=null;return;}if(j.status==='failed'){$('jobStatus').textContent='آزمایش ناموفق:\n'+j.error;$('single').disabled=$('two').disabled=false;jobId=null;return;}}catch(e){$('jobStatus').textContent='خطا در دریافت وضعیت: '+e.message;}setTimeout(poll,3000);}
+$('delete').onclick=async()=>{if(!uploadId||!confirm('فایل ورودی حذف شود؟'))return;try{const r=await fetch('/api/delete/'+uploadId,{method:'DELETE',headers:auth()});await responseJson(r);uploadId=null;$('videoPanel').classList.add('hidden');$('uploadStatus').textContent='فایل موقت حذف شد.';}catch(e){$('jobStatus').textContent='خطا: '+e.message;}};
 </script></main></body></html>"""
 
 def authorize(request: Request) -> None:
@@ -84,6 +97,114 @@ async def home() -> str: return PAGE
 async def health() -> dict[str, Any]:
     return {"status":"ok","ffmpeg":ffmpeg_version(),"cpu_quota_cores":cpu_quota(),
             "memory_limit_bytes":cg("/sys/fs/cgroup/memory.max")}
+
+
+def validate_remote_url(url: str) -> str:
+    try:
+        parts = urlsplit(url.strip())
+        if parts.scheme.lower() != "https" or not parts.hostname:
+            raise ValueError("فقط لینک مستقیم HTTPS پذیرفته می‌شود.")
+        if parts.username or parts.password:
+            raise ValueError("لینک نباید شامل نام کاربری یا رمز باشد.")
+        if parts.port not in (None, 443):
+            raise ValueError("فقط پورت استاندارد HTTPS پذیرفته می‌شود.")
+        host = parts.hostname.rstrip(".").lower()
+        if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+            raise ValueError("آدرس محلی مجاز نیست.")
+        addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        if not addresses:
+            raise ValueError("دامنه به IP عمومی قابل دسترسی تبدیل نشد.")
+        for item in addresses:
+            address = ipaddress.ip_address(item[4][0].split("%")[0])
+            if not address.is_global:
+                raise ValueError("آدرس‌های خصوصی یا داخلی مجاز نیستند.")
+        return url.strip()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, f"لینک معتبر نیست یا میزبان عمومی نیست: {exc}") from exc
+
+
+async def download_remote_video(url: str, destination: Path) -> tuple[int, str]:
+    current_url = validate_remote_url(url)
+    total = 0
+    filename = "remote-video"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=15.0),
+                                     follow_redirects=False, trust_env=False) as client:
+            for redirect_count in range(6):
+                current_url = validate_remote_url(current_url)
+                async with client.stream("GET", current_url, headers={
+                    "User-Agent": "AnyVid-Render-Benchmark/1.0",
+                    "Accept": "video/*,application/octet-stream;q=0.9,*/*;q=0.1"
+                }) as response:
+                    if response.status_code in (301, 302, 303, 307, 308):
+                        location = response.headers.get("location")
+                        if not location or redirect_count >= 5:
+                            raise HTTPException(400, "تعداد تغییرمسیرهای لینک بیش از حد مجاز است.")
+                        current_url = urljoin(current_url, location)
+                        continue
+                    if response.status_code != 200:
+                        raise HTTPException(400, f"سرور لینک، وضعیت HTTP {response.status_code} برگرداند.")
+                    declared = response.headers.get("content-length")
+                    if declared:
+                        try:
+                            if int(declared) > MAX_UPLOAD_BYTES:
+                                raise HTTPException(413, "حجم فایل لینک‌شده بیشتر از ۲۵ مگابایت است.")
+                        except ValueError:
+                            pass
+                    disposition = response.headers.get("content-disposition", "")
+                    if "filename=" in disposition:
+                        filename = disposition.split("filename=", 1)[1].strip().strip('"').split(";")[0]
+                    else:
+                        filename = Path(urlsplit(current_url).path).name or filename
+                    with destination.open("wb") as target:
+                        async for chunk in response.aiter_bytes(256 * 1024):
+                            total += len(chunk)
+                            if total > MAX_UPLOAD_BYTES:
+                                raise HTTPException(413, "حجم فایل لینک‌شده بیشتر از ۲۵ مگابایت است.")
+                            target.write(chunk)
+                    if total == 0:
+                        raise HTTPException(400, "فایل دریافتی خالی است.")
+                    return total, Path(filename).name[:180]
+            raise HTTPException(400, "لینک پس از چند تغییرمسیر به فایل نرسید.")
+    except HTTPException:
+        destination.unlink(missing_ok=True)
+        raise
+    except httpx.TimeoutException as exc:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(408, "دریافت فایل از لینک بیش از حد طول کشید.") from exc
+    except Exception as exc:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(400, f"دریافت فایل از لینک ناموفق بود: {exc}") from exc
+
+
+@app.post("/api/remote-upload")
+async def remote_upload(request: Request) -> dict[str, Any]:
+    authorize(request)
+    try:
+        body = await request.json()
+        source_url = body.get("url", "")
+    except Exception as exc:
+        raise HTTPException(400, "درخواست نامعتبر است.") from exc
+    if not isinstance(source_url, str) or not source_url.strip():
+        raise HTTPException(400, "لینک مستقیم را وارد کنید.")
+    validate_remote_url(source_url)
+    uid = uuid.uuid4().hex
+    destination = UPLOAD_ROOT / f"{uid}.video"
+    size, filename = await download_remote_video(source_url, destination)
+    try:
+        info = await probe_video(str(destination))
+    except Exception as exc:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(400, f"فایل لینک‌شده ویدئوی معتبر نیست: {exc}") from exc
+    with lock:
+        uploads[uid] = {"path": str(destination), "filename": filename,
+                        "size_bytes": size, "info": info}
+    return {"upload_id": uid, "filename": filename, "size_bytes": size,
+            "duration_seconds": info.duration_seconds, "width": info.width,
+            "height": info.height, "has_audio": info.has_audio}
+
 
 @app.post("/api/upload")
 async def upload(request: Request) -> dict[str, Any]:
