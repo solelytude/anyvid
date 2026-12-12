@@ -128,7 +128,7 @@ def validate_remote_url(url: str) -> str:
 
 async def download_remote_video(url: str, destination: Path) -> tuple[int, str, dict[str, Any]]:
     started = time.monotonic()
-    deadline_seconds = 180
+    deadline_seconds = 1200
     total = 0
     filename = "remote-video"
     hops: list[dict[str, Any]] = []
@@ -322,6 +322,9 @@ def worker(jid: str, uid: str, mode: str) -> None:
         public_output = JOB_ROOT / f"{jid}.mp4"
         shutil.move(str(output), str(public_output))
         output_key = uuid.uuid4().hex + uuid.uuid4().hex
+        expiry_timer = threading.Timer(1800, lambda: public_output.unlink(missing_ok=True))
+        expiry_timer.daemon = True
+        expiry_timer.start()
         with lock:
             jobs[jid].update(
                 status="completed", message=f"آزمایش {mode} با موفقیت پایان یافت.",
