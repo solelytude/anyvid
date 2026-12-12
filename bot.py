@@ -20,7 +20,7 @@ from telegram.ext import (
     filters,
 )
 
-from encoder import EncodingError, encode_profile1
+from encoder import EncodingError, encode_profile
 from profiles import DEFAULT_PROFILE_ID, PROFILES
 from storage import SettingsStore
 
@@ -39,9 +39,6 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DATABASE_PATH = DATA_DIR / "settings.sqlite3"
 MAX_INPUT_BYTES = 20 * 1024 * 1024
 ENCODING_TARGET_KIB = int(os.getenv("PROFILE1_TARGET_KIB_PER_30S", "800"))
-USE_TWO_PASS = os.getenv("PROFILE1_TWO_PASS", "true").lower() not in {
-    "0", "false", "no", "off"
-}
 
 # Pending selections are intentionally short-lived in-memory references.
 # The actual video is downloaded only after the user chooses to process it.
@@ -51,33 +48,40 @@ encoding_semaphore = asyncio.Semaphore(1)
 
 def profile_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        [[InlineKeyboardButton(
-            "پروفایل ۱ — فشرده‌سازی بسیار شدید",
-            callback_data="default:1",
-        )]]
+        [
+            [InlineKeyboardButton(
+                f"پروفایل {profile.profile_id} — {profile.name}",
+                callback_data=f"default:{profile.profile_id}",
+            )]
+            for profile in PROFILES.values()
+        ]
     )
 
 
 def video_keyboard(token: str, default_profile: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton(
-                "▶️ اجرای پروفایل ۱",
-                callback_data=f"enc:{token}:1",
-            )],
-            [InlineKeyboardButton(
-                f"⚡ استفاده از پیش‌فرض (پروفایل {default_profile})",
-                callback_data=f"use:{token}",
-            )],
-        ]
-    )
+    buttons = [
+        [InlineKeyboardButton(
+            f"▶️ اجرای پروفایل {profile.profile_id} — "
+            f"{'Single-pass' if not profile.use_two_pass else 'Two-pass'}",
+            callback_data=f"enc:{token}:{profile.profile_id}",
+        )]
+        for profile in PROFILES.values()
+    ]
+    buttons.append([
+        InlineKeyboardButton(
+            f"⚡ استفاده از پیش‌فرض (پروفایل {default_profile})",
+            callback_data=f"use:{token}",
+        )
+    ])
+    return InlineKeyboardMarkup(buttons)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         "سلام! ویدئوی کمتر از ۲۰ مگابایت را برای من بفرست یا فوروارد کن.\n\n"
-        "در حال حاضر پروفایل ۱ فعال است: حداکثر اندازه 360p، "
-        "H.264 و صدای Opus با 20 kbps.\n\n"
+        "دو روش انکود با تنظیمات یکسان در دسترس است: پروفایل ۱ (Single-pass) "
+        "و پروفایل ۲ (Two-pass). هر دو با سقف اندازه 360p، H.264 و صدای "
+        "Opus با 20 kbps کار می‌کنند.\n\n"
         "برای تنظیم پروفایل پیش‌فرض از /menu استفاده کن."
     )
 
@@ -86,9 +90,10 @@ async def show_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = update.effective_chat.id
     store: SettingsStore = context.application.bot_data["store"]
     current = store.get_default_profile(chat_id)
+    current_profile = PROFILES.get(current, PROFILES[DEFAULT_PROFILE_ID])
     await update.effective_message.reply_text(
-        f"پروفایل پیش‌فرض فعلی: {current}\n"
-        "فعلاً فقط پروفایل ۱ پیاده‌سازی شده است.",
+        f"پروفایل پیش‌فرض فعلی: {current} — {current_profile.name}\n"
+        "روش انکود پیش‌فرض را انتخاب کن:",
         reply_markup=profile_keyboard(),
     )
 
@@ -97,7 +102,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await update.effective_message.reply_text(
         "/start — راهنما\n"
         "/menu — مشاهده و تنظیم پروفایل پیش‌فرض\n\n"
-        "یک ویدئو ارسال یا فوروارد کن؛ سپس پروفایل پردازش را انتخاب کن."
+        "یک ویدئو ارسال یا فوروارد کن؛ سپس روش انکود را انتخاب کن."
     )
 
 
@@ -132,13 +137,15 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     pending_videos[token] = (update.effective_chat.id, file_id, message)
     store: SettingsStore = context.application.bot_data["store"]
     default_profile = store.get_default_profile(update.effective_chat.id)
+    if default_profile not in PROFILES:
+        default_profile = DEFAULT_PROFILE_ID
     size_text = f"{file_size / (1024 * 1024):.2f} MB" if file_size else "نامشخص"
     name_text = Path(file_name).name if file_name else "ویدئوی دریافتی"
 
     await message.reply_text(
         f"ویدئو دریافت شد: {name_text}\n"
         f"حجم: {size_text}\n\n"
-        "برای شروع، پروفایل را انتخاب کن:",
+        "برای شروع، روش انکود را انتخاب کن:",
         reply_markup=video_keyboard(token, default_profile),
     )
 
@@ -183,16 +190,18 @@ async def handle_callback(
         else store.get_default_profile(chat_id)
     )
     if profile_id not in PROFILES:
-        await query.edit_message_text("این پروفایل هنوز پیاده‌سازی نشده است.")
-        return
+        profile_id = DEFAULT_PROFILE_ID
+    profile = PROFILES[profile_id]
 
     pending_videos.pop(token, None)
+    pass_name = "Two-pass" if profile.use_two_pass else "Single-pass"
     await query.edit_message_text(
-        f"پروفایل {profile_id} انتخاب شد. در حال آماده‌سازی و انکود ویدئو..."
+        f"پروفایل {profile_id} ({pass_name}) انتخاب شد. "
+        "در حال آماده‌سازی و انکود ویدئو..."
     )
     await process_video(
         pending=pending,
-        profile_id=profile_id,
+        profile=profile,
         status_message=query.message,
         context=context,
     )
@@ -200,7 +209,7 @@ async def handle_callback(
 
 async def process_video(
     pending: tuple[int, str, object],
-    profile_id: int,
+    profile,
     status_message,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
@@ -215,7 +224,7 @@ async def process_video(
             with tempfile.TemporaryDirectory(prefix="anyvid_") as temporary_dir:
                 work_dir = Path(temporary_dir)
                 input_path = work_dir / "input_video"
-                output_path = work_dir / "anyvid_profile1.mp4"
+                output_path = work_dir / f"anyvid_profile{profile.profile_id}.mp4"
 
                 telegram_file = await context.bot.get_file(file_id)
                 await telegram_file.download_to_drive(custom_path=str(input_path))
@@ -226,23 +235,26 @@ async def process_video(
                 await status_message.edit_text(
                     "در حال بررسی ویدئو و تخمین پیچیدگی تصویر..."
                 )
+                pass_name = "دوگذره (Two-pass)" if profile.use_two_pass else "تک‌گذره (Single-pass)"
                 await status_message.edit_text(
-                    "در حال انکود پروفایل ۱؛ این مرحله ممکن است چند دقیقه طول بکشد..."
+                    f"در حال انکود پروفایل {profile.profile_id} — {pass_name}؛ "
+                    "این مرحله ممکن است چند دقیقه طول بکشد..."
                 )
 
-                info, plan = await encode_profile1(
+                info, plan = await encode_profile(
                     str(input_path),
                     str(output_path),
                     ffmpeg_path=FFMPEG_PATH,
                     ffprobe_path=FFPROBE_PATH,
                     target_kib_per_30_seconds=ENCODING_TARGET_KIB,
-                    use_two_pass=USE_TWO_PASS,
+                    use_two_pass=profile.use_two_pass,
                 )
 
                 output_size = output_path.stat().st_size
                 await status_message.edit_text("انکود تمام شد؛ در حال ارسال خروجی...")
                 caption = (
-                    "AnyVid | Profile 1\n"
+                    f"AnyVid | Profile {profile.profile_id} "
+                    f"({'Two-pass' if profile.use_two_pass else 'Single-pass'})\n"
                     f"Resolution: {info.width}×{info.height} → حداکثر 360p\n"
                     f"Video bitrate target: {plan.video_bitrate_bps // 1000} kbps\n"
                     f"Audio: {'Opus 20 kbps' if info.has_audio else 'بدون صدای ورودی'}\n"
@@ -251,7 +263,10 @@ async def process_video(
                 try:
                     with output_path.open("rb") as output_file:
                         await original_message.reply_video(
-                            video=InputFile(output_file, filename="anyvid_profile1.mp4"),
+                            video=InputFile(
+                                output_file,
+                                filename=f"anyvid_profile{profile.profile_id}.mp4",
+                            ),
                             caption=caption,
                             supports_streaming=True,
                             read_timeout=300,
@@ -262,7 +277,10 @@ async def process_video(
                     logger.warning("sendVideo failed; retrying as document: %s", send_error)
                     with output_path.open("rb") as output_file:
                         await original_message.reply_document(
-                            document=InputFile(output_file, filename="anyvid_profile1.mp4"),
+                            document=InputFile(
+                                output_file,
+                                filename=f"anyvid_profile{profile.profile_id}.mp4",
+                            ),
                             caption=caption,
                             read_timeout=300,
                             write_timeout=300,
