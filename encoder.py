@@ -1,10 +1,9 @@
-"""FFmpeg-based implementation of AnyVid profile 1."""
+"""FFmpeg-based encoding engine shared by AnyVid profiles."""
 
 import asyncio
 import json
 import math
 import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -65,7 +64,7 @@ def calculate_bitrate_plan(
     motion_score: Optional[float] = None,
     target_kib_per_30_seconds: int = DEFAULT_TARGET_KIB_PER_30_SECONDS,
 ) -> BitratePlan:
-    """Estimate a two-pass video bitrate from a target output size.
+    """Estimate a video bitrate from a target output size.
 
     The default target is 800 KiB per 30 seconds. Audio and container overhead
     are reserved before assigning the remaining bitrate to the video stream.
@@ -214,15 +213,19 @@ async def analyze_motion(
     return total_difference / (total_pixels * 255.0)
 
 
-async def encode_profile1(
+async def encode_profile(
     input_path: str,
     output_path: str,
     ffmpeg_path: str = "ffmpeg",
     ffprobe_path: str = "ffprobe",
     target_kib_per_30_seconds: int = DEFAULT_TARGET_KIB_PER_30_SECONDS,
-    use_two_pass: bool = True,
+    use_two_pass: bool = False,
 ) -> tuple[VideoInfo, BitratePlan]:
-    """Encode profile 1 as H.264 + Opus (20 kbps) in an MP4 container."""
+    """Encode the shared 360p H.264 + Opus 20 kbps profile.
+
+    The profile determines whether this function runs one or two encoding
+    passes. All other encoding parameters remain identical for comparison.
+    """
     info = await probe_video(input_path, ffprobe_path=ffprobe_path)
     score = await analyze_motion(
         input_path,
@@ -256,6 +259,23 @@ async def encode_profile1(
         "-threads", "0",
     ]
 
+    audio_options = [
+        "-map", "0:a:0?",
+        "-c:a", "libopus",
+        "-b:a", "20k",
+        "-vbr", "off",
+        "-application", "audio",
+        "-tag:a", "Opus",
+    ]
+    output_options = [
+        "-map_metadata", "0",
+        "-sn", "-dn",
+        "-movflags", "+faststart",
+        "-metadata", "encoding_tool=AnyVid",
+        "-f", "mp4",
+        output_path,
+    ]
+
     if use_two_pass:
         await _run_process(
             *common,
@@ -267,39 +287,14 @@ async def encode_profile1(
             timeout_seconds=1800,
             capture_stdout=False,
         )
-        second_pass = common + [
-            "-map", "0:a:0?",
-            "-c:a", "libopus",
-            "-b:a", "20k",
-            "-vbr", "off",
-            "-application", "audio",
-            "-tag:a", "Opus",
+        command = common + audio_options + [
             "-pass", "2",
             "-passlogfile", passlog,
-            "-map_metadata", "0",
-            "-sn", "-dn",
-            "-movflags", "+faststart",
-            "-metadata", "encoding_tool=AnyVid",
-            "-f", "mp4",
-            output_path,
-        ]
-        await _run_process(*second_pass, timeout_seconds=1800, capture_stdout=False)
+        ] + output_options
     else:
-        single_pass = common + [
-            "-map", "0:a:0?",
-            "-c:a", "libopus",
-            "-b:a", "20k",
-            "-vbr", "off",
-            "-application", "audio",
-            "-tag:a", "Opus",
-            "-map_metadata", "0",
-            "-sn", "-dn",
-            "-movflags", "+faststart",
-            "-metadata", "encoding_tool=AnyVid",
-            "-f", "mp4",
-            output_path,
-        ]
-        await _run_process(*single_pass, timeout_seconds=1800, capture_stdout=False)
+        command = common + audio_options + output_options
+
+    await _run_process(*command, timeout_seconds=1800, capture_stdout=False)
 
     if not output.exists() or output.stat().st_size == 0:
         raise EncodingError("FFmpeg تمام شد اما فایل خروجی ساخته نشد.")
@@ -309,7 +304,6 @@ async def encode_profile1(
             "با محدودیت فعلی ربات بیش از حد طولانی است."
         )
 
-    # Verify the output container and streams before handing it to Telegram.
     result_info = await probe_video(output_path, ffprobe_path=ffprobe_path)
     if result_info.has_audio and info.has_audio is False:
         raise EncodingError("بررسی خروجی ناموفق بود: صدای غیرمنتظره در فایل دیده شد.")
