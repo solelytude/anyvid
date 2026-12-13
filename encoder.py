@@ -47,8 +47,7 @@ def motion_multiplier(score: Optional[float]) -> float:
 
 def calculate_bitrate_plan(duration_seconds, has_audio, motion_score=None,
                            target_kib_per_30_seconds=DEFAULT_TARGET_KIB_PER_30_SECONDS,
-                           audio_bitrate_kbps=DEFAULT_AUDIO_BITRATE_KBPS,
-                         include_audio=True):
+                           audio_bitrate_kbps=DEFAULT_AUDIO_BITRATE_KBPS):
     duration = max(float(duration_seconds), 0.25)
     multiplier = motion_multiplier(motion_score)
     target_bytes = int(target_kib_per_30_seconds * 1024 * (duration / 30.0) * multiplier)
@@ -142,7 +141,8 @@ async def encode_profile(input_path, output_path, ffmpeg_path="ffmpeg",
                          ffprobe_path="ffprobe",
                          target_kib_per_30_seconds=DEFAULT_TARGET_KIB_PER_30_SECONDS,
                          use_two_pass=False, max_dimension=640,
-                         audio_bitrate_kbps=DEFAULT_AUDIO_BITRATE_KBPS):
+                         audio_bitrate_kbps=DEFAULT_AUDIO_BITRATE_KBPS,
+                         include_audio=True):
     info = await probe_video(input_path, ffprobe_path)
     score = await analyze_motion(input_path, ffmpeg_path, info.duration_seconds)
     encode_audio = bool(info.has_audio and include_audio)
