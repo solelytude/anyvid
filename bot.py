@@ -1,9 +1,11 @@
 """Telegram front end for the AnyVid video compressor."""
 import asyncio
+import json
 import logging
 import os
 import tempfile
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -22,14 +24,58 @@ load_dotenv()
 logging.basicConfig(format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
                     level=os.getenv("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger("anyvid")
+
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 FFMPEG_PATH = os.getenv("FFMPEG_PATH", "ffmpeg")
 FFPROBE_PATH = os.getenv("FFPROBE_PATH", "ffprobe")
+RAILWAY_CLI_PATH = os.getenv("RAILWAY_CLI_PATH", "railway")
+RAILWAY_WORKSPACE_NAME = os.getenv("RAILWAY_WORKSPACE_NAME", "My Projects").strip()
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DATABASE_PATH = DATA_DIR / "settings.sqlite3"
 MAX_INPUT_BYTES = 20 * 1024 * 1024
-pending_videos: dict[str, tuple[int, str, object]] = {}
+
+def _parse_allowed_user_ids(value):
+    allowed = set()
+    for item in (value or "").split(","):
+        item = item.strip()
+        if item.isdigit():
+            user_id = int(item)
+            if user_id > 0:
+                allowed.add(user_id)
+    return frozenset(allowed)
+
+ALLOWED_USER_IDS = _parse_allowed_user_ids(os.getenv("ALLOWED_USER_IDS", ""))
+
+pending_videos: dict[str, tuple[int, int, str, object]] = {}
 encoding_semaphore = asyncio.Semaphore(1)
+
+DIAGNOSTICS = {
+    "INPUT_TOO_LARGE": "The input video exceeds the 20 MB limit. Send a smaller file.",
+    "TELEGRAM_DOWNLOAD": "Telegram could not provide the original video. Please send it again.",
+    "VIDEO_ANALYSIS": "The video metadata could not be read. The file may be damaged or unsupported.",
+    "ENCODER_MISSING": "The encoding tools are unavailable. Please contact the bot administrator.",
+    "ENCODE_TIMEOUT": "Encoding took too long and was stopped. Try a shorter or smaller video.",
+    "ENCODE_FAILED": "FFmpeg could not encode this video. Try another source file or profile.",
+    "OUTPUT_INVALID": "The encoded file failed validation or exceeded Telegram's delivery limit.",
+    "TELEGRAM_UPLOAD": "Telegram could not accept the encoded result. Please try again later.",
+    "INTERNAL": "An unexpected processing error occurred. Please contact the bot administrator.",
+}
+
+class RailwayUsageError(RuntimeError):
+    def __init__(self, code, detail=""):
+        super().__init__(detail or code)
+        self.code = code
+
+def _is_authorized(update):
+    user = update.effective_user
+    return bool(ALLOWED_USER_IDS and user and user.id in ALLOWED_USER_IDS)
+
+async def _deny_access(update):
+    message = update.effective_message
+    if message:
+        await message.reply_text("Access denied. This is a private bot.")
+    elif update.callback_query:
+        await update.callback_query.answer("Access denied.", show_alert=True)
 
 def profile_keyboard():
     return InlineKeyboardMarkup([[
@@ -73,13 +119,19 @@ def _caption(profile, source, output, display_name=None):
     return "<pre>" + "\n".join(lines) + "</pre>"
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
     await update.effective_message.reply_text(
         "Welcome to AnyVid!\n\n"
         "Send or forward a video smaller than 20 MB to get started. "
-        "Choose an encoding profile, or set a default with /menu.\n\n"
-        "Use /help to see available commands.")
+        "Choose an encoding level, or set your default with /default_compression.\n\n"
+        "Use /monthly to view Railway resource usage and the billing-cycle reset date.")
 
-async def show_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def show_default_compression(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
     chat_id = update.effective_chat.id
     store = context.application.bot_data["store"]
     current = store.get_default_profile(chat_id)
@@ -88,11 +140,99 @@ async def show_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Current default: {current_profile.name}\nChoose your default encoding profile:",
         reply_markup=profile_keyboard())
 
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.effective_message.reply_text(
-        "/start — Start the bot\n/menu — View or change your default profile\n"
-        "/help — Show this help message\n\n"
-        "Send or forward a video, then choose an encoding profile.")
+def _format_money(value):
+    try:
+        number = float(value)
+        amount = f"{number:.4f}" if abs(number) < 1 else f"{number:.2f}"
+        return "$" + amount
+    except (TypeError, ValueError):
+        return "Unavailable"
+
+def _format_railway_date(value):
+    if not value:
+        return "Unavailable"
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return parsed.strftime("%Y-%m-%d %H:%M")
+        return parsed.strftime("%Y-%m-%d %H:%M %Z")
+    except (TypeError, ValueError):
+        return str(value)
+
+async def _fetch_railway_usage():
+    if not os.getenv("RAILWAY_API_TOKEN", "").strip():
+        raise RailwayUsageError("RAILWAY_AUTH_MISSING")
+    if not RAILWAY_WORKSPACE_NAME:
+        raise RailwayUsageError("RAILWAY_WORKSPACE_MISSING")
+    try:
+        process = await asyncio.create_subprocess_exec(
+            RAILWAY_CLI_PATH, "usage", "--workspace", RAILWAY_WORKSPACE_NAME, "--json",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            env=os.environ.copy())
+    except FileNotFoundError as exc:
+        raise RailwayUsageError("RAILWAY_CLI_MISSING") from exc
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=30)
+    except asyncio.TimeoutError as exc:
+        process.kill()
+        await process.communicate()
+        raise RailwayUsageError("RAILWAY_TIMEOUT") from exc
+    if process.returncode != 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()
+        if "unauthorized" in detail.lower() or "forbidden" in detail.lower():
+            code = "RAILWAY_AUTH_FAILED"
+        elif "workspace" in detail.lower():
+            code = "RAILWAY_WORKSPACE_INVALID"
+        else:
+            code = "RAILWAY_QUERY_FAILED"
+        raise RailwayUsageError(code, detail)
+    try:
+        data = json.loads(stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RailwayUsageError("RAILWAY_BAD_RESPONSE") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("billingPeriod"), dict):
+        raise RailwayUsageError("RAILWAY_BAD_RESPONSE", "Required usage fields are missing.")
+    return data
+
+def _format_railway_usage(data):
+    workspace = data.get("workspace") or {}
+    period = data.get("billingPeriod") or {}
+    lines = [
+        "Railway Monthly Usage",
+        f"Workspace: {workspace.get('name') or RAILWAY_WORKSPACE_NAME}",
+        f"Billing period: {_format_railway_date(period.get('start'))} – {_format_railway_date(period.get('end'))}",
+        f"Resource usage so far: {_format_money(data.get('currentUsageDollars'))}",
+    ]
+    estimated = data.get("estimatedBillDollars")
+    if estimated is not None:
+        lines.append(f"Estimated usage by cycle end: {_format_money(estimated)}")
+    usage_limit = data.get("usageLimit") or {}
+    if usage_limit.get("softLimit") is not None:
+        lines.append(f"Configured usage alert: {_format_money(usage_limit.get('softLimit'))}")
+    if usage_limit.get("hardLimit") is not None:
+        lines.append(f"Configured hard limit: {_format_money(usage_limit.get('hardLimit'))}")
+    lines.append(f"Reset date: {_format_railway_date(period.get('end'))}")
+    lines.append("\nUsage figures are Railway's workspace-wide resource estimates.")
+    return "\n".join(lines)
+
+async def monthly_usage(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    status = await update.effective_message.reply_text("Checking Railway usage...")
+    try:
+        data = await _fetch_railway_usage()
+        await status.edit_text(_format_railway_usage(data))
+    except RailwayUsageError as exc:
+        logger.warning("Railway usage query failed [%s]: %s", exc.code, str(exc)[:500])
+        await status.edit_text(
+            "Railway usage is currently unavailable.\n"
+            f"Diagnostic: {exc.code}\n"
+            "Please check the Railway API token, workspace name, and deployment logs.")
+    except Exception as exc:
+        logger.error("Unexpected Railway usage error: %s", str(exc)[:500])
+        await status.edit_text(
+            "Railway usage is currently unavailable.\nDiagnostic: RAILWAY_INTERNAL")
 
 def extract_video(message):
     if message.video:
@@ -102,16 +242,19 @@ def extract_video(message):
     return None
 
 async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
     message = update.effective_message
     video_data = extract_video(message)
     if not video_data:
         return
     file_id, file_size, file_name = video_data
     if file_size and file_size > MAX_INPUT_BYTES:
-        await message.reply_text("This file is larger than 20 MB. Please send a smaller video.")
+        await message.reply_text(DIAGNOSTICS["INPUT_TOO_LARGE"])
         return
     token = uuid.uuid4().hex[:12]
-    pending_videos[token] = (update.effective_chat.id, file_id, message)
+    pending_videos[token] = (update.effective_chat.id, update.effective_user.id, file_id, message)
     store = context.application.bot_data["store"]
     default_profile = store.get_default_profile(update.effective_chat.id)
     if default_profile not in PROFILES:
@@ -124,6 +267,9 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not _is_authorized(update):
+        await query.answer("Access denied.", show_alert=True)
+        return
     await query.answer()
     parts = (query.data or "").split(":")
     if len(parts) < 2:
@@ -132,7 +278,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     store = context.application.bot_data["store"]
     if action == "default":
-        profile_id = int(parts[1])
+        try:
+            profile_id = int(parts[1])
+        except (ValueError, IndexError):
+            return
         if profile_id not in PROFILES:
             await query.edit_message_text("This profile is not available.")
             return
@@ -143,18 +292,22 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     token = parts[1]
     pending = pending_videos.get(token)
-    if not pending or pending[0] != chat_id:
+    if (not pending or pending[0] != chat_id
+            or pending[1] != update.effective_user.id):
         await query.edit_message_text("This request has expired. Please send the video again.")
         return
     include_audio = action != "gif"
     if action == "gif":
-        gif_level = parts[2].lower()
+        gif_level = parts[2].lower() if len(parts) > 2 else ""
         if gif_level not in {"lq", "mq"}:
             return
         profile_id = 1 if gif_level == "lq" else 3
         display_name = "Gif LQ" if gif_level == "lq" else "Gif MQ"
     else:
-        profile_id = int(parts[2]) if action == "enc" else store.get_default_profile(chat_id)
+        try:
+            profile_id = int(parts[2]) if action == "enc" else store.get_default_profile(chat_id)
+        except (ValueError, IndexError):
+            return
         display_name = f"Compression Level: {6 - profile_id}"
     if profile_id not in PROFILES:
         profile_id = DEFAULT_PROFILE_ID
@@ -165,11 +318,36 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await process_video(pending, profile, query.message, context,
                         include_audio=include_audio, display_name=display_name)
 
+def _classify_processing_error(exc, stage):
+    if isinstance(exc, FileNotFoundError):
+        return "ENCODER_MISSING"
+    if isinstance(exc, TelegramError):
+        return "TELEGRAM_DOWNLOAD" if stage == "download" else "TELEGRAM_UPLOAD"
+    if isinstance(exc, EncodingError):
+        message = str(exc).lower()
+        if "20 mb" in message:
+            return "INPUT_TOO_LARGE"
+        if "timed out" in message:
+            return "ENCODE_TIMEOUT"
+        if any(term in message for term in ("metadata", "probe", "dimensions are invalid")):
+            return "VIDEO_ANALYSIS"
+        if any(term in message for term in ("output", "validation")):
+            return "OUTPUT_INVALID"
+        return "ENCODE_FAILED"
+    return "INTERNAL"
+
+def _safe_error_text(exc):
+    message = str(exc).strip() or type(exc).__name__
+    if BOT_TOKEN:
+        message = message.replace(BOT_TOKEN, "[REDACTED]")
+    return message[:700]
+
 async def process_video(pending, profile, status_message,
                         context: ContextTypes.DEFAULT_TYPE,
                         include_audio=True, display_name=None):
-    _, file_id, original_message = pending
+    _, _, file_id, original_message = pending
     async with encoding_semaphore:
+        stage = "download"
         try:
             await status_message.edit_text("Downloading the original video...")
             await context.bot.send_chat_action(chat_id=status_message.chat_id,
@@ -182,7 +360,7 @@ async def process_video(pending, profile, status_message,
                 await telegram_file.download_to_drive(custom_path=str(input_path))
                 if input_path.stat().st_size > MAX_INPUT_BYTES:
                     raise EncodingError("The downloaded file is larger than 20 MB.")
-                await status_message.edit_text("Analyzing the video...")
+                stage = "encode"
                 status_text = (f"Encoding... {display_name}" if display_name
                                else f"Encoding... Compression Level: {6 - profile.profile_id}")
                 await status_message.edit_text(status_text)
@@ -194,42 +372,49 @@ async def process_video(pending, profile, status_message,
                     max_dimension=profile.max_dimension,
                     audio_bitrate_kbps=profile.audio_bitrate_kbps,
                     include_audio=include_audio)
+                stage = "upload"
                 await status_message.edit_text("Encoding complete. Uploading the result...")
                 caption = _caption(profile, source_info, output_info, display_name)
+                filename = f"anyvid_{display_name or profile.name}.mp4".replace(" ", "_")
                 try:
                     with output_path.open("rb") as output_file:
                         await original_message.reply_video(
-                            video=InputFile(output_file, filename=f"anyvid_{display_name or profile.name}.mp4".replace(" ", "_")),
+                            video=InputFile(output_file, filename=filename),
                             caption=caption, parse_mode=ParseMode.HTML,
                             reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             supports_streaming=True, read_timeout=300,
                             write_timeout=300, connect_timeout=60)
                 except (BadRequest, TelegramError) as send_error:
-                    logger.warning("sendVideo failed; retrying as document: %s", send_error)
+                    logger.warning("sendVideo failed; retrying as document (%s)",
+                                   type(send_error).__name__)
                     with output_path.open("rb") as output_file:
                         await original_message.reply_document(
-                            document=InputFile(output_file, filename=f"anyvid_{display_name or profile.name}.mp4".replace(" ", "_")),
+                            document=InputFile(output_file, filename=filename),
                             caption=caption, parse_mode=ParseMode.HTML,
                             reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             read_timeout=300, write_timeout=300, connect_timeout=60)
-                await status_message.edit_text("Encoding and upload completed successfully.")
-        except Exception as exc:
-            logger.exception("Video processing failed")
-            message = str(exc).strip() or "Unknown error."
-            if len(message) > 1200:
-                message = message[-1200:]
             try:
-                await status_message.edit_text(f"Processing failed:\n{message}")
+                await status_message.delete()
+            except TelegramError:
+                logger.warning("Could not remove the completed status message.")
+        except Exception as exc:
+            code = _classify_processing_error(exc, stage)
+            logger.error("Video processing failed [%s]: %s", code, _safe_error_text(exc))
+            try:
+                await status_message.edit_text(
+                    f"Processing failed [{code}]:\n{DIAGNOSTICS.get(code, DIAGNOSTICS['INTERNAL'])}")
             except TelegramError:
                 pass
 
 async def post_init(application: Application):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     application.bot_data["store"] = SettingsStore(str(DATABASE_PATH))
+    if not ALLOWED_USER_IDS:
+        logger.error("ALLOWED_USER_IDS is missing or invalid; all users will be denied.")
     await application.bot.set_my_commands([
         BotCommand("start", "Start AnyVid"),
-        BotCommand("menu", "Choose default compression level"),
-        BotCommand("help", "Show help"),
+        BotCommand("default_compression", "Default Compression"),
+        BotCommand("monthly", "Monthly Usage"),
     ])
     await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
@@ -238,8 +423,8 @@ def main():
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing. Set it in your environment variables.")
     application = (Application.builder().token(BOT_TOKEN).post_init(post_init).build())
     application.add_handler(CommandHandler("start", start))
-    application.add_handler(CommandHandler("menu", show_menu))
-    application.add_handler(CommandHandler("help", help_command))
+    application.add_handler(CommandHandler("default_compression", show_default_compression))
+    application.add_handler(CommandHandler("monthly", monthly_usage))
     application.add_handler(CallbackQueryHandler(handle_callback))
     application.add_handler(MessageHandler(filters.VIDEO | filters.Document.VIDEO, receive_video))
     logger.info("AnyVid bot is starting.")
