@@ -176,11 +176,17 @@ async def _fetch_railway_usage():
         raise RailwayUsageError("RAILWAY_AUTH_MISSING")
     if not RAILWAY_WORKSPACE_NAME:
         raise RailwayUsageError("RAILWAY_WORKSPACE_MISSING")
+    # Railway CLI accepts either RAILWAY_TOKEN (project scope) or
+    # RAILWAY_API_TOKEN (account/workspace scope), but not both. The usage
+    # command is workspace-scoped, so explicitly retain only the API token.
+    cli_env = os.environ.copy()
+    cli_env.pop("RAILWAY_TOKEN", None)
+    cli_env["RAILWAY_API_TOKEN"] = os.getenv("RAILWAY_API_TOKEN", "").strip()
     try:
         process = await asyncio.create_subprocess_exec(
             RAILWAY_CLI_PATH, "usage", "--workspace", RAILWAY_WORKSPACE_NAME, "--json",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            env=os.environ.copy())
+            env=cli_env)
     except FileNotFoundError as exc:
         raise RailwayUsageError("RAILWAY_CLI_MISSING") from exc
     try:
@@ -296,11 +302,16 @@ async def monthly_usage(update: Update, context: ContextTypes.DEFAULT_TYPE):
         data = await _fetch_railway_usage()
         await status.edit_text(_format_railway_usage(data))
     except RailwayUsageError as exc:
-        logger.warning("Railway usage query failed [%s]: %s", exc.code, _safe_error_text(exc))
-        await status.edit_text(
+        detail = _safe_error_text(exc)
+        logger.warning("Railway usage query failed [%s]: %s", exc.code, detail)
+        message = (
             "Railway usage is currently unavailable.\n"
             f"Diagnostic: {exc.code}\n"
-            "Please check the Railway API token, workspace name, and deployment logs.")
+            "Please check the Railway API token and exact workspace name.")
+        # Show the sanitized CLI response only to the configured administrator.
+        if _is_admin(update) and detail and detail != exc.code:
+            message += f"\n\nRailway detail: {detail[:350]}"
+        await status.edit_text(message)
     except Exception as exc:
         logger.error("Unexpected Railway usage error: %s", _safe_error_text(exc))
         await status.edit_text(
@@ -423,7 +434,11 @@ def _classify_processing_error(exc, stage):
 
 def _safe_error_text(exc):
     message = str(exc).strip() or type(exc).__name__
-    for secret in (BOT_TOKEN, os.getenv("RAILWAY_API_TOKEN", "").strip()):
+    for secret in (
+        BOT_TOKEN,
+        os.getenv("RAILWAY_API_TOKEN", "").strip(),
+        os.getenv("RAILWAY_TOKEN", "").strip(),
+    ):
         if secret:
             message = message.replace(secret, "[REDACTED]")
     return message[:700]
