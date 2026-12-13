@@ -66,9 +66,19 @@ class RailwayUsageError(RuntimeError):
         super().__init__(detail or code)
         self.code = code
 
+def _get_store(update):
+    application = getattr(update, "_application", None)
+    return application.bot_data.get("store") if application else None
+
 def _is_authorized(update):
     user = update.effective_user
-    return bool(ALLOWED_USER_IDS and user and user.id in ALLOWED_USER_IDS)
+    store = _get_store(update)
+    return bool(user and store and store.is_allowed(user.id))
+
+def _is_admin(update):
+    user = update.effective_user
+    store = _get_store(update)
+    return bool(user and store and store.is_admin(user.id))
 
 async def _deny_access(update):
     message = update.effective_message
@@ -215,6 +225,66 @@ def _format_railway_usage(data):
     lines.append("\nUsage figures are Railway's workspace-wide resource estimates.")
     return "\n".join(lines)
 
+def _users_panel_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Add User", callback_data="users:add"),
+         InlineKeyboardButton("Remove User", callback_data="users:remove")],
+        [InlineKeyboardButton("User List", callback_data="users:list")],
+    ])
+
+async def manage_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_admin(update):
+        await _deny_access(update)
+        return
+    context.user_data.pop("user_admin_action", None)
+    await update.effective_message.reply_text(
+        "User management", reply_markup=_users_panel_keyboard())
+
+async def _show_user_list(query, store):
+    users = store.list_users()
+    if not users:
+        body = "No authorized users."
+    else:
+        body = "Authorized users:\n" + "\n".join(
+            f"{user_id}{' (admin)' if store.is_admin(user_id) else ''}"
+            for user_id in users
+        )
+    await query.edit_message_text(body, reply_markup=_users_panel_keyboard())
+
+async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_admin(update):
+        return
+    action = context.user_data.get("user_admin_action")
+    if not action:
+        return
+    raw_value = (update.effective_message.text or "").strip()
+    if not raw_value.isdigit() or int(raw_value) <= 0:
+        await update.effective_message.reply_text(
+            "Please send a valid numeric Telegram user ID, or /cancel.")
+        return
+    user_id = int(raw_value)
+    store = context.application.bot_data["store"]
+    context.user_data.pop("user_admin_action", None)
+    if action == "add":
+        added = store.add_user(user_id)
+        result = "User added." if added else "This user is already authorized."
+    else:
+        if store.is_admin(user_id):
+            result = "The administrator cannot be removed."
+        else:
+            removed = store.remove_user(user_id)
+            result = "User removed." if removed else "This user was not in the list."
+    await update.effective_message.reply_text(
+        result, reply_markup=_users_panel_keyboard())
+
+async def cancel_user_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_admin(update):
+        await _deny_access(update)
+        return
+    context.user_data.pop("user_admin_action", None)
+    await update.effective_message.reply_text(
+        "Cancelled.", reply_markup=_users_panel_keyboard())
+
 async def monthly_usage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
@@ -277,6 +347,19 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action = parts[0]
     chat_id = update.effective_chat.id
     store = context.application.bot_data["store"]
+    if action == "users":
+        if not _is_admin(update):
+            await query.answer("Administrator only.", show_alert=True)
+            return
+        operation = parts[1] if len(parts) > 1 else ""
+        if operation == "list":
+            await _show_user_list(query, store)
+        elif operation in {"add", "remove"}:
+            context.user_data["user_admin_action"] = operation
+            label = "add" if operation == "add" else "remove"
+            await query.edit_message_text(
+                f"Send the Telegram numeric user ID to {label}, or /cancel.")
+        return
     if action == "default":
         try:
             profile_id = int(parts[1])
@@ -409,13 +492,25 @@ async def process_video(pending, profile, status_message,
 
 async def post_init(application: Application):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    application.bot_data["store"] = SettingsStore(str(DATABASE_PATH))
+    # BOT_ADMIN_IDS is preferred. For the first upgrade, if it is not set,
+    # the first ID in the existing ALLOWED_USER_IDS list becomes the administrator.
+    configured_admins = _parse_allowed_user_ids(os.getenv("BOT_ADMIN_IDS", ""))
+    admin_ids = configured_admins or (
+        frozenset({min(ALLOWED_USER_IDS)}) if ALLOWED_USER_IDS else frozenset()
+    )
+    application.bot_data["store"] = SettingsStore(
+        str(DATABASE_PATH), initial_user_ids=ALLOWED_USER_IDS,
+        admin_user_ids=admin_ids)
+    if not admin_ids:
+        logger.error("No administrator ID configured; user management is disabled.")
     if not ALLOWED_USER_IDS:
-        logger.error("ALLOWED_USER_IDS is missing or invalid; all users will be denied.")
+        logger.warning("ALLOWED_USER_IDS is empty; existing database users remain available.")
     await application.bot.set_my_commands([
         BotCommand("start", "Start AnyVid"),
         BotCommand("default_compression", "Default Compression"),
         BotCommand("monthly", "Monthly Usage"),
+        BotCommand("manage_users", "Manage Users"),
+        BotCommand("cancel", "Cancel current action"),
     ])
     await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
@@ -426,7 +521,10 @@ def main():
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("default_compression", show_default_compression))
     application.add_handler(CommandHandler("monthly", monthly_usage))
+    application.add_handler(CommandHandler("manage_users", manage_users))
+    application.add_handler(CommandHandler("cancel", cancel_user_action))
     application.add_handler(CallbackQueryHandler(handle_callback))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_admin_text))
     application.add_handler(MessageHandler(filters.VIDEO | filters.Document.VIDEO, receive_video))
     logger.info("AnyVid bot is starting.")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
