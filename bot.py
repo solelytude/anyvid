@@ -48,6 +48,7 @@ ALLOWED_USER_IDS = _parse_allowed_user_ids(os.getenv("ALLOWED_USER_IDS", ""))
 
 pending_videos: dict[str, tuple[int, int, str, object]] = {}
 encoding_semaphore = asyncio.Semaphore(1)
+USER_STORE = None
 
 DIAGNOSTICS = {
     "INPUT_TOO_LARGE": "The input video exceeds the 20 MB limit. Send a smaller file.",
@@ -67,8 +68,7 @@ class RailwayUsageError(RuntimeError):
         self.code = code
 
 def _get_store(update):
-    application = getattr(update, "_application", None)
-    return application.bot_data.get("store") if application else None
+    return USER_STORE
 
 def _is_authorized(update):
     user = update.effective_user
@@ -349,7 +349,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     store = context.application.bot_data["store"]
     if action == "users":
         if not _is_admin(update):
-            await query.answer("Administrator only.", show_alert=True)
+            await query.edit_message_text("Administrator only.")
             return
         operation = parts[1] if len(parts) > 1 else ""
         if operation == "list":
@@ -494,13 +494,20 @@ async def post_init(application: Application):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     # BOT_ADMIN_IDS is preferred. For the first upgrade, if it is not set,
     # the first ID in the existing ALLOWED_USER_IDS list becomes the administrator.
+    global USER_STORE
     configured_admins = _parse_allowed_user_ids(os.getenv("BOT_ADMIN_IDS", ""))
-    admin_ids = configured_admins or (
-        frozenset({min(ALLOWED_USER_IDS)}) if ALLOWED_USER_IDS else frozenset()
+    first_legacy_id = next(
+        (int(item.strip()) for item in os.getenv("ALLOWED_USER_IDS", "").split(",")
+         if item.strip().isdigit() and int(item.strip()) > 0),
+        None,
     )
-    application.bot_data["store"] = SettingsStore(
+    admin_ids = configured_admins or (
+        frozenset({first_legacy_id}) if first_legacy_id else frozenset()
+    )
+    USER_STORE = SettingsStore(
         str(DATABASE_PATH), initial_user_ids=ALLOWED_USER_IDS,
         admin_user_ids=admin_ids)
+    application.bot_data["store"] = USER_STORE
     if not admin_ids:
         logger.error("No administrator ID configured; user management is disabled.")
     if not ALLOWED_USER_IDS:
