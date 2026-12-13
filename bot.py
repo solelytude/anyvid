@@ -224,13 +224,13 @@ async def monthly_usage(update: Update, context: ContextTypes.DEFAULT_TYPE):
         data = await _fetch_railway_usage()
         await status.edit_text(_format_railway_usage(data))
     except RailwayUsageError as exc:
-        logger.warning("Railway usage query failed [%s]: %s", exc.code, str(exc)[:500])
+        logger.warning("Railway usage query failed [%s]: %s", exc.code, _safe_error_text(exc))
         await status.edit_text(
             "Railway usage is currently unavailable.\n"
             f"Diagnostic: {exc.code}\n"
             "Please check the Railway API token, workspace name, and deployment logs.")
     except Exception as exc:
-        logger.error("Unexpected Railway usage error: %s", str(exc)[:500])
+        logger.error("Unexpected Railway usage error: %s", _safe_error_text(exc))
         await status.edit_text(
             "Railway usage is currently unavailable.\nDiagnostic: RAILWAY_INTERNAL")
 
