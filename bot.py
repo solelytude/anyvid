@@ -32,13 +32,13 @@ encoding_semaphore = asyncio.Semaphore(1)
 
 def profile_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(p.name, callback_data=f"default:{p.profile_id}")]
+        [InlineKeyboardButton(f"{p.name} — {p.description}", callback_data=f"default:{p.profile_id}")]
         for p in PROFILES.values()
     ])
 
 def video_keyboard(token, default_profile):
     buttons = [
-        [InlineKeyboardButton(f"▶️ {p.name}", callback_data=f"enc:{token}:{p.profile_id}")]
+        [InlineKeyboardButton(f"▶️ {p.name} — {p.description}", callback_data=f"enc:{token}:{p.profile_id}")]
         for p in PROFILES.values()
     ]
     buttons.append([InlineKeyboardButton(
