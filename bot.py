@@ -7,7 +7,8 @@ import uuid
 from pathlib import Path
 
 from dotenv import load_dotenv
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
+from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, InputFile,
+                      MenuButtonCommands, ReplyParameters, Update)
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
@@ -31,19 +32,23 @@ pending_videos: dict[str, tuple[int, str, object]] = {}
 encoding_semaphore = asyncio.Semaphore(1)
 
 def profile_keyboard():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"{p.name} — {p.description}", callback_data=f"default:{p.profile_id}")]
-        for p in PROFILES.values()
-    ])
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(f"Level {6 - profile_id}", callback_data=f"default:{profile_id}")
+        for profile_id in sorted(PROFILES)
+    ]])
 
-def video_keyboard(token, default_profile):
-    buttons = [
-        [InlineKeyboardButton(f"▶️ {p.name} — {p.description}", callback_data=f"enc:{token}:{p.profile_id}")]
-        for p in PROFILES.values()
+def video_keyboard(token):
+    levels = [
+        InlineKeyboardButton(str(6 - profile_id), callback_data=f"enc:{token}:{profile_id}")
+        for profile_id in sorted(PROFILES, reverse=True)
     ]
-    buttons.append([InlineKeyboardButton(
-        f"⚡ Use default (Profile {default_profile})", callback_data=f"use:{token}")])
-    return InlineKeyboardMarkup(buttons)
+    return InlineKeyboardMarkup([
+        levels,
+        [
+            InlineKeyboardButton("Gif LQ", callback_data=f"gif:{token}:lq"),
+            InlineKeyboardButton("Gif MQ", callback_data=f"gif:{token}:mq"),
+        ],
+    ])
 
 def _mb(size):
     return f"{size / (1024 * 1024):.1f} MB"
@@ -59,7 +64,7 @@ def _audio_description(info):
 def _caption(profile, source, output):
     method = "Two-pass" if profile.use_two_pass else "Single-pass"
     lines = [
-        f"Profile {profile.profile_id} ({method})",
+        f"{profile.name} ({method})",
         f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
         f"Video bitrate: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
         f"Audio: {_audio_description(source)} → {_audio_description(output)}",
@@ -114,8 +119,8 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     size_text = _mb(file_size) if file_size else "Unknown"
     name_text = Path(file_name).name if file_name else "Received video"
     await message.reply_text(
-        f"Video received: {name_text}\nSize: {size_text}\n\nChoose an encoding profile:",
-        reply_markup=video_keyboard(token, default_profile))
+        f"{name_text}\nSize: {size_text}\n\nChoose the compression level:",
+        reply_markup=video_keyboard(token))
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -134,23 +139,35 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         store.set_default_profile(chat_id, profile_id)
         await query.edit_message_text(f"Default profile set to {PROFILES[profile_id].name}.")
         return
-    if action not in {"enc", "use"}:
+    if action not in {"enc", "use", "gif"}:
         return
     token = parts[1]
     pending = pending_videos.get(token)
     if not pending or pending[0] != chat_id:
         await query.edit_message_text("This request has expired. Please send the video again.")
         return
-    profile_id = int(parts[2]) if action == "enc" else store.get_default_profile(chat_id)
+    include_audio = action != "gif"
+    if action == "gif":
+        gif_level = parts[2].lower()
+        if gif_level not in {"lq", "mq"}:
+            return
+        profile_id = 1 if gif_level == "lq" else 3
+        display_name = "Gif LQ" if gif_level == "lq" else "Gif MQ"
+    else:
+        profile_id = int(parts[2]) if action == "enc" else store.get_default_profile(chat_id)
+        display_name = f"Compression Level: {6 - profile_id}"
     if profile_id not in PROFILES:
         profile_id = DEFAULT_PROFILE_ID
+        display_name = f"Compression Level: {6 - profile_id}"
     profile = PROFILES[profile_id]
     pending_videos.pop(token, None)
-    await query.edit_message_text(f"{profile.name} selected. Preparing and encoding your video...")
-    await process_video(pending, profile, query.message, context)
+    await query.edit_message_text(f"Preparing {display_name}...")
+    await process_video(pending, profile, query.message, context,
+                        include_audio=include_audio, display_name=display_name)
 
 async def process_video(pending, profile, status_message,
-                        context: ContextTypes.DEFAULT_TYPE):
+                        context: ContextTypes.DEFAULT_TYPE,
+                        include_audio=True, display_name=None):
     _, file_id, original_message = pending
     async with encoding_semaphore:
         try:
@@ -166,30 +183,34 @@ async def process_video(pending, profile, status_message,
                 if input_path.stat().st_size > MAX_INPUT_BYTES:
                     raise EncodingError("The downloaded file is larger than 20 MB.")
                 await status_message.edit_text("Analyzing the video...")
-                await status_message.edit_text(
-                    f"Encoding with {profile.name}. This may take a few minutes...")
+                status_text = (f"Encoding... {display_name}" if display_name
+                               else f"Encoding... Compression Level: {6 - profile.profile_id}")
+                await status_message.edit_text(status_text)
                 source_info, output_info, _ = await encode_profile(
                     str(input_path), str(output_path),
                     ffmpeg_path=FFMPEG_PATH, ffprobe_path=FFPROBE_PATH,
                     target_kib_per_30_seconds=profile.target_kib_per_30_seconds,
                     use_two_pass=profile.use_two_pass,
                     max_dimension=profile.max_dimension,
-                    audio_bitrate_kbps=profile.audio_bitrate_kbps)
+                    audio_bitrate_kbps=profile.audio_bitrate_kbps,
+                    include_audio=include_audio)
                 await status_message.edit_text("Encoding complete. Uploading the result...")
                 caption = _caption(profile, source_info, output_info)
                 try:
                     with output_path.open("rb") as output_file:
                         await original_message.reply_video(
-                            video=InputFile(output_file, filename=f"anyvid_profile{profile.profile_id}.mp4"),
+                            video=InputFile(output_file, filename=f"anyvid_{display_name or profile.name}.mp4".replace(" ", "_")),
                             caption=caption, parse_mode=ParseMode.HTML,
+                            reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             supports_streaming=True, read_timeout=300,
                             write_timeout=300, connect_timeout=60)
                 except (BadRequest, TelegramError) as send_error:
                     logger.warning("sendVideo failed; retrying as document: %s", send_error)
                     with output_path.open("rb") as output_file:
                         await original_message.reply_document(
-                            document=InputFile(output_file, filename=f"anyvid_profile{profile.profile_id}.mp4"),
+                            document=InputFile(output_file, filename=f"anyvid_{display_name or profile.name}.mp4".replace(" ", "_")),
                             caption=caption, parse_mode=ParseMode.HTML,
+                            reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             read_timeout=300, write_timeout=300, connect_timeout=60)
                 await status_message.edit_text("Encoding and upload completed successfully.")
         except Exception as exc:
@@ -205,6 +226,12 @@ async def process_video(pending, profile, status_message,
 async def post_init(application: Application):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     application.bot_data["store"] = SettingsStore(str(DATABASE_PATH))
+    await application.bot.set_my_commands([
+        ("start", "Start AnyVid"),
+        ("menu", "Choose default compression level"),
+        ("help", "Show help"),
+    ])
+    await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
 def main():
     if not BOT_TOKEN:
