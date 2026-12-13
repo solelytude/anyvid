@@ -1,87 +1,68 @@
 # AnyVid
 
-ربات تلگرام فشرده‌سازی ویدئو با FFmpeg. نسخه فعلی دو پروفایل قابل مقایسه برای فشرده‌سازی بسیار شدید دارد.
+A Telegram video compression bot powered by FFmpeg.
 
-## وضعیت فعلی
+## Features
+- Accepts Telegram videos up to 20 MiB.
+- Offers five encoding profiles and per-chat default profile settings.
+- Sends the encoded video as a reply to the original message whenever Telegram accepts video delivery.
+- Displays source and output resolution, video bitrate, audio codec/bitrate, and file size in a monospace caption.
+- Uses H.264 video, Opus audio, and MP4 output.
+- Never upscales the source video.
+- Analyzes motion from low-resolution samples and adjusts the target size modestly.
+- Stores each chat's default profile in SQLite.
 
-- دریافت ویدئوی تلگرام با سقف ۲۰ MiB و دانلود از طریق Telegram Bot API
-- انتخاب پروفایل هنگام دریافت ویدئو و ذخیره پروفایل پیش‌فرض هر گفت‌وگو
-- پروفایل ۱: Single-pass؛ روش تک‌گذره
-- پروفایل ۲: Two-pass؛ روش دوگذره
-- هر دو پروفایل از تنظیمات یکسان استفاده می‌کنند: H.264، صدای Opus با ۲۰ kbps، MP4 و سقف 640 پیکسل در ضلع بلند (معادل 360p؛ برای ویدئوی عمودی معمولاً 360×640)
-- عدم بزرگ‌نمایی: ورودی کوچک‌تر، کوچک باقی می‌ماند؛ برای مثال 426×240 به 640×360 تبدیل نمی‌شود.
-- تحلیل حرکت با نمونه‌برداری کم‌هزینه از حداکثر ۱۲۰ ثانیه ابتدایی و تنظیم محدود هدف حجم
-- هدف اولیه حجم: ۸۰۰ KiB برای هر ۳۰ ثانیه؛ قابل تنظیم از طریق فایل محیطی
-- ذخیره تنظیمات در SQLite؛ پروفایل ۱ پیش‌فرض باقی می‌ماند.
+## Encoding profiles
 
-تفاوت پروفایل‌ها فقط در تعداد گذرهای انکود است. بنابراین می‌توان هر دو را روی یک فایل آزمایش کرد و زمان، حجم و کیفیت خروجی را مقایسه کرد. Two-pass معمولاً زمان بیشتری می‌گیرد؛ برتری کیفیت یا حجم آن باید با آزمایش واقعی سنجیده شود.
+| Profile | Resolution limit | Audio | Target per 30 seconds | Method |
+|---|---:|---:|---:|---|
+| 1 | 640 px long edge (360p class) | Opus 20 kbps | 800 KiB | Single-pass |
+| 2 | 640 px long edge (360p class) | Opus 20 kbps | 800 KiB | Two-pass |
+| 3 | 854 px long edge (480p class) | Opus 20 kbps | 1,200 KiB | Single-pass |
+| 4 | 854 px long edge (480p class) | Opus 40 kbps | 1,800 KiB | Single-pass |
+| 5 | 996 px long edge (560p class) | Opus 40 kbps | 2,600 KiB | Single-pass |
 
-پروفایل‌های ۳ تا ۵ و دو حالت بی‌صدا هنوز فعال نشده‌اند. پشتیبانی H.265 نیز برای مرحله آزمایش بعدی در نظر گرفته شده است.
+Profiles 1 and 2 intentionally share all encoding settings so their pass strategies can be compared directly. Profiles 3-5 progressively allocate more data to video and audio. Target sizes are planning values, not guaranteed final sizes; motion analysis can adjust them by up to 20%.
 
-## پیش‌نیازها در Windows
+## Requirements
+- Python 3.11+
+- FFmpeg with libx264 and libopus
+- FFprobe
+- A Telegram bot token from https://t.me/BotFather
 
-1. Python 3.11 یا جدیدتر نصب باشد.
-2. FFmpeg به همراه FFprobe نصب شده و در PATH ویندوز قرار گرفته باشد.
-3. از طریق @BotFather یک ربات بساز و توکن آن را دریافت کن: https://t.me/BotFather
+## Environment variables
+- TELEGRAM_BOT_TOKEN (required)
+- FFMPEG_PATH (default: ffmpeg)
+- FFPROBE_PATH (default: ffprobe)
+- DATA_DIR (default: data)
+- LOG_LEVEL (default: INFO)
 
-برای بررسی نصب FFmpeg و FFprobe در PowerShell:
+## Local setup
 
-    ffmpeg -version
-    ffprobe -version
+```powershell
+git clone https://github.com/solelytude/anyvid.git
+cd anyvid
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+Copy-Item .env.example .env
+python bot.py
+```
 
-## راه‌اندازی محلی
+Set TELEGRAM_BOT_TOKEN in .env before running. Never commit the bot token or share it in logs.
 
-مخزن را دریافت کن و در پوشه پروژه PowerShell باز کن:
+## Bot commands
+- /start — Start the bot
+- /menu — View or change the default encoding profile
+- /help — Show help
 
-    git clone https://github.com/solelytude/anyvid.git
-    cd anyvid
+Send or forward a video, select a profile, and wait for the encoded reply.
 
-محیط مجازی و وابستگی‌ها:
+## Tests
 
-    py -3.11 -m venv .venv
-    .\.venv\Scripts\Activate.ps1
-    python -m pip install --upgrade pip
-    pip install -r requirements.txt
+```powershell
+python -m unittest discover -s tests -v
+```
 
-فایل تنظیمات را بساز:
-
-    Copy-Item .env.example .env
-
-سپس فایل .env را باز کن و مقدار TELEGRAM_BOT_TOKEN را وارد کن. توکن را در GitHub یا برای دیگران ارسال نکن.
-
-اجرای ربات:
-
-    python bot.py
-
-تا زمانی که برنامه روی کامپیوتر اجراست و اینترنت برقرار است، ربات پاسخ می‌دهد. با بستن پنجره یا خاموش شدن کامپیوتر، ربات متوقف می‌شود. میزبانی دائمی ابری در مرحله بعد انجام می‌شود.
-
-## تنظیمات انکود
-
-در فایل .env:
-
-- PROFILE1_TARGET_KIB_PER_30S=800: هدف اولیه حجم برای هر ۳۰ ثانیه؛ برای هر دو پروفایل یکسان
-- FFMPEG_PATH=ffmpeg: مسیر اجرایی FFmpeg
-- FFPROBE_PATH=ffprobe: مسیر اجرایی FFprobe
-- DATA_DIR=data: محل پایگاه داده تنظیمات
-
-انتخاب Single-pass یا Two-pass از منوی ربات انجام می‌شود و دیگر به متغیر محیطی جداگانه نیاز ندارد.
-
-تحلیل حرکت یک تخمین ساده از اختلاف فریم‌های نمونه‌برداری‌شده است؛ معیار کیفیت ادراکی نیست. برای صحنه‌های پرتحرک، هدف حجم حداکثر تا ۲۰ درصد افزایش پیدا می‌کند. هدف حجمی تضمین دقیق حجم نهایی نیست؛ نتیجه باید با ویدئوهای واقعی ارزیابی و تنظیم شود.
-
-## دستورات ربات
-
-- /start راهنما
-- /menu مشاهده و تغییر پروفایل پیش‌فرض
-- /help راهنمای دستورات
-
-پس از ارسال ویدئو، دکمه اجرای هر دو پروفایل نمایش داده می‌شود. انتخاب پیش‌فرض هر گفت‌وگو در SQLite ذخیره می‌شود و مقدار اولیه آن پروفایل ۱ (Single-pass) است.
-
-## اجرای تست‌ها
-
-    python -m unittest discover -s tests -v
-
-GitHub Actions نیز با هر Push یا Pull Request روی شاخه main تست‌ها و بررسی نحوی فایل‌های Python را اجرا می‌کند.
-
-## نکته درباره سازگاری پخش
-
-خروجی فعلی MP4 با H.264 و Opus ساخته می‌شود. پشتیبانی Opus در MP4 ممکن است بین نسخه‌های FFmpeg و کلاینت‌های تلگرام متفاوت باشد. اگر ارسال به‌صورت ویدئوی قابل پخش در یک دستگاه خاص مشکل داشت، ربات تلاش می‌کند فایل را به‌صورت Document ارسال کند؛ سازگاری پخش باید روی کلاینت‌های مورد استفاده آزمایش شود.
+GitHub Actions runs tests and Python syntax checks on pushes and pull requests.
