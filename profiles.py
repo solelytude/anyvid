@@ -1,40 +1,21 @@
 """Encoding profile definitions for AnyVid."""
-
 from dataclasses import dataclass
-
 
 @dataclass(frozen=True)
 class EncodingProfile:
     profile_id: int
     name: str
+    description: str
     max_dimension: int
     audio_bitrate_kbps: int
     target_kib_per_30_seconds: int
     use_two_pass: bool
 
+PROFILE_1 = EncodingProfile(1, "Profile 1 (Single-pass)", "360p · Maximum compression · Single-pass", 640, 20, 800, False)
+PROFILE_2 = EncodingProfile(2, "Profile 2 (Two-pass)", "360p · Maximum compression · Two-pass", 640, 20, 800, True)
+PROFILE_3 = EncodingProfile(3, "Profile 3", "480p · High compression", 854, 20, 1200, False)
+PROFILE_4 = EncodingProfile(4, "Profile 4", "480p · Balanced compression", 854, 40, 1800, False)
+PROFILE_5 = EncodingProfile(5, "Profile 5", "560p · Quality-focused", 996, 40, 2600, False)
 
-# Both profiles intentionally share every encoding setting. Only the pass
-# strategy differs, so their output can be compared fairly.
-PROFILE_1 = EncodingProfile(
-    profile_id=1,
-    name="فشرده‌سازی بسیار شدید — تک‌گذره",
-    max_dimension=640,  # 360p landscape equivalent; portrait is 360x640.
-    audio_bitrate_kbps=20,
-    target_kib_per_30_seconds=800,
-    use_two_pass=False,
-)
-
-PROFILE_2 = EncodingProfile(
-    profile_id=2,
-    name="فشرده‌سازی بسیار شدید — دوگذره",
-    max_dimension=640,
-    audio_bitrate_kbps=20,
-    target_kib_per_30_seconds=800,
-    use_two_pass=True,
-)
-
-PROFILES = {
-    PROFILE_1.profile_id: PROFILE_1,
-    PROFILE_2.profile_id: PROFILE_2,
-}
+PROFILES = {p.profile_id: p for p in (PROFILE_1, PROFILE_2, PROFILE_3, PROFILE_4, PROFILE_5)}
 DEFAULT_PROFILE_ID = 1
