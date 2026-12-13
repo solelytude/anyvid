@@ -7,8 +7,8 @@ import uuid
 from pathlib import Path
 
 from dotenv import load_dotenv
-from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, InputFile,
-                      MenuButtonCommands, ReplyParameters, Update)
+from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup,
+                      InputFile, MenuButtonCommands, ReplyParameters, Update)
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
@@ -61,10 +61,10 @@ def _audio_description(info):
         return "None"
     return f"{(info.audio_codec or 'Unknown').upper()} {_bitrate(info.audio_bitrate_bps)}"
 
-def _caption(profile, source, output):
+def _caption(profile, source, output, display_name=None):
     method = "Two-pass" if profile.use_two_pass else "Single-pass"
     lines = [
-        f"{profile.name} ({method})",
+        f"{display_name or profile.name} ({method})",
         f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
         f"Video bitrate: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
         f"Audio: {_audio_description(source)} → {_audio_description(output)}",
@@ -195,7 +195,7 @@ async def process_video(pending, profile, status_message,
                     audio_bitrate_kbps=profile.audio_bitrate_kbps,
                     include_audio=include_audio)
                 await status_message.edit_text("Encoding complete. Uploading the result...")
-                caption = _caption(profile, source_info, output_info)
+                caption = _caption(profile, source_info, output_info, display_name)
                 try:
                     with output_path.open("rb") as output_file:
                         await original_message.reply_video(
@@ -227,9 +227,9 @@ async def post_init(application: Application):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     application.bot_data["store"] = SettingsStore(str(DATABASE_PATH))
     await application.bot.set_my_commands([
-        ("start", "Start AnyVid"),
-        ("menu", "Choose default compression level"),
-        ("help", "Show help"),
+        BotCommand("start", "Start AnyVid"),
+        BotCommand("menu", "Choose default compression level"),
+        BotCommand("help", "Show help"),
     ])
     await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
