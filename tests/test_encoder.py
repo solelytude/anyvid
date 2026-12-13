@@ -25,7 +25,7 @@ class ProfileConfigurationTests(unittest.TestCase):
     def test_profile_tiers(self):
         self.assertEqual([PROFILE_1.max_dimension, PROFILE_3.max_dimension,
                           PROFILE_4.max_dimension, PROFILE_5.max_dimension],
-                         [640, 854, 854, 996])
+                         [640, 854, 854, 960])
         self.assertLess(PROFILE_3.target_kib_per_30_seconds, PROFILE_4.target_kib_per_30_seconds)
         self.assertLess(PROFILE_4.target_kib_per_30_seconds, PROFILE_5.target_kib_per_30_seconds)
         self.assertEqual([p.audio_bitrate_kbps for p in PROFILES.values()], [20, 20, 20, 40, 40])
@@ -83,13 +83,25 @@ class ProfileEncodingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     target_kib_per_30_seconds=profile.target_kib_per_30_seconds,
                     use_two_pass=profile.use_two_pass,
                     max_dimension=profile.max_dimension,
-                    audio_bitrate_kbps=profile.audio_bitrate_kbps)
+                    audio_bitrate_kbps=profile.audio_bitrate_kbps,
+                    include_audio=True)
                 self.assertEqual((source_info.width, source_info.height), (1280, 720))
                 self.assertLessEqual(max(output_info.width, output_info.height), profile.max_dimension)
                 self.assertEqual(output_info.video_codec, "h264")
                 self.assertEqual(output_info.audio_codec, "opus")
                 self.assertTrue(output_info.has_audio)
                 self.assertGreater(output_info.size_bytes, 0)
+
+    async def test_silent_mode_removes_audio_stream(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = await self.create_test_video(folder)
+            output = folder / "silent.mp4"
+            _, output_info, _ = await encode_profile(
+                str(source), str(output), target_kib_per_30_seconds=800,
+                max_dimension=640, audio_bitrate_kbps=20, include_audio=False)
+            self.assertFalse(output_info.has_audio)
+            self.assertIsNone(output_info.audio_codec)
 
 
 if __name__ == "__main__":
