@@ -338,8 +338,9 @@ def _classify_processing_error(exc, stage):
 
 def _safe_error_text(exc):
     message = str(exc).strip() or type(exc).__name__
-    if BOT_TOKEN:
-        message = message.replace(BOT_TOKEN, "[REDACTED]")
+    for secret in (BOT_TOKEN, os.getenv("RAILWAY_API_TOKEN", "").strip()):
+        if secret:
+            message = message.replace(secret, "[REDACTED]")
     return message[:700]
 
 async def process_video(pending, profile, status_message,
