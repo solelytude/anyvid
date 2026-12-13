@@ -98,9 +98,11 @@ async def probe_video(input_path, ffprobe_path="ffprobe"):
         size = int(fmt.get("size") or Path(input_path).stat().st_size)
         video_rate = _optional_int(video.get("bit_rate"))
         audio_rate = _optional_int(audio.get("bit_rate"))
-        if video_rate is None:
-            total = _optional_int(fmt.get("bit_rate"))
-            video_rate = max(1, total - (audio_rate or 0)) if total else None
+        total = _optional_int(fmt.get("bit_rate"))
+        if video_rate is None and total:
+            video_rate = max(1, total - (audio_rate or 0))
+        if audio_rate is None and total and video_rate:
+            audio_rate = max(1, total - video_rate)
         video_codec = video.get("codec_name") or "unknown"
         audio_codec = audio.get("codec_name") if audios else None
     except (ValueError, TypeError, KeyError, StopIteration, json.JSONDecodeError) as exc:
