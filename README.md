@@ -4,14 +4,14 @@ A private Telegram video compression bot powered by FFmpeg.
 
 ## Features
 - Accepts Telegram videos up to 20 MiB.
-- Restricts every command, callback, and video-processing request to numeric Telegram user IDs in ALLOWED_USER_IDS.
+- Restricts bot use to an SQLite-backed allowlist; the administrator can add and remove users from Telegram.
 - Offers five encoding profiles and per-chat default profile settings.
 - Sends the encoded video as a reply to the original message whenever Telegram accepts video delivery.
 - Displays source and output resolution, video bitrate, audio codec/bitrate, and file size in a monospace caption.
 - Uses H.264 video, Opus audio, and MP4 output.
 - Never upscales the source video.
 - Analyzes motion from low-resolution samples and adjusts the target size modestly.
-- Stores each chat's default profile in SQLite.
+- Stores each chat's default profile and authorized-user list in SQLite.
 - Provides Railway workspace resource usage and billing-cycle reset information through /monthly.
 - Uses predefined diagnostic codes for common download, encoding, validation, and upload failures.
 
@@ -37,7 +37,8 @@ Profiles 1 and 2 intentionally share all encoding settings so their pass strateg
 ## Environment variables
 
 - TELEGRAM_BOT_TOKEN — required Telegram bot token.
-- ALLOWED_USER_IDS — required comma-separated list of numeric Telegram user IDs. If empty or invalid, all access is denied.
+- ALLOWED_USER_IDS — comma-separated numeric Telegram user IDs imported into SQLite once when the database is first initialized. Keep the administrator ID here during the first deployment of this update.
+- BOT_ADMIN_IDS — optional comma-separated administrator IDs. If omitted, the smallest valid ID in ALLOWED_USER_IDS is selected as the initial administrator.
 - RAILWAY_API_TOKEN — workspace/account token used by /monthly; never share or log it.
 - RAILWAY_WORKSPACE_NAME — Railway workspace name; defaults to My Projects.
 - RAILWAY_CLI_PATH — Railway CLI executable; defaults to railway.
@@ -59,13 +60,20 @@ Set TELEGRAM_BOT_TOKEN and ALLOWED_USER_IDS in .env before running. For local /m
 - /start — Start AnyVid.
 - /default_compression — View or change the default encoding profile.
 - /monthly — View Railway workspace usage and billing-cycle reset date.
+- /manage_users — Open the administrator-only user management panel.
+- /cancel — Cancel an active add/remove user prompt.
 
 ## Private access
 
-Set ALLOWED_USER_IDS in Railway Variables to a comma-separated list of numeric Telegram user IDs. For the bot owner only, use the owner's ID. To invite additional users, append their IDs separated by commas. An empty or invalid allowlist denies everyone.
+On the first deployment with the user-management panel, keep the administrator's numeric ID in ALLOWED_USER_IDS so it is imported into SQLite. Set BOT_ADMIN_IDS to the administrator's ID (recommended) to make the role explicit. The first valid ALLOWED_USER_IDS entry is used as the administrator only when BOT_ADMIN_IDS is empty. After initialization, add and remove ordinary users with /manage_users; the SQLite list is then authoritative. The administrator cannot remove themselves.
 
 ## Tests
 
 Run: python -m unittest discover -s tests -v
 
 GitHub Actions runs tests and Python syntax checks on pushes and pull requests.
+
+
+## Persistent storage on Railway
+
+The user list and chat preferences are stored in `/app/data/settings.sqlite3` by default. Railway deployments without a mounted persistent volume may lose this database on redeploy. To retain the managed user list across redeployments, attach a persistent volume mounted at `/app/data` (check the current Railway plan and volume pricing before enabling one).
