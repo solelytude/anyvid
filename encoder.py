@@ -47,7 +47,8 @@ def motion_multiplier(score: Optional[float]) -> float:
 
 def calculate_bitrate_plan(duration_seconds, has_audio, motion_score=None,
                            target_kib_per_30_seconds=DEFAULT_TARGET_KIB_PER_30_SECONDS,
-                           audio_bitrate_kbps=DEFAULT_AUDIO_BITRATE_KBPS):
+                           audio_bitrate_kbps=DEFAULT_AUDIO_BITRATE_KBPS,
+                         include_audio=True):
     duration = max(float(duration_seconds), 0.25)
     multiplier = motion_multiplier(motion_score)
     target_bytes = int(target_kib_per_30_seconds * 1024 * (duration / 30.0) * multiplier)
@@ -144,7 +145,8 @@ async def encode_profile(input_path, output_path, ffmpeg_path="ffmpeg",
                          audio_bitrate_kbps=DEFAULT_AUDIO_BITRATE_KBPS):
     info = await probe_video(input_path, ffprobe_path)
     score = await analyze_motion(input_path, ffmpeg_path, info.duration_seconds)
-    plan = calculate_bitrate_plan(info.duration_seconds, info.has_audio, score,
+    encode_audio = bool(info.has_audio and include_audio)
+    plan = calculate_bitrate_plan(info.duration_seconds, encode_audio, score,
                                   target_kib_per_30_seconds, audio_bitrate_kbps)
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -156,8 +158,9 @@ async def encode_profile(input_path, output_path, ffmpeg_path="ffmpeg",
               "-i", input_path, "-map", "0:v:0", "-vf", scale, "-c:v", "libx264",
               "-preset", "medium", "-b:v", f"{video_kbps}k", "-pix_fmt", "yuv420p",
               "-threads", "0"]
-    audio = ["-map", "0:a:0?", "-c:a", "libopus", "-b:a", f"{audio_bitrate_kbps}k",
-             "-vbr", "off", "-application", "audio", "-tag:a", "Opus"]
+    audio = (["-map", "0:a:0?", "-c:a", "libopus", "-b:a", f"{audio_bitrate_kbps}k",
+              "-vbr", "off", "-application", "audio", "-tag:a", "Opus"]
+             if encode_audio else ["-an"])
     output_options = ["-map_metadata", "0", "-sn", "-dn", "-movflags", "+faststart",
                       "-metadata", "encoding_tool=AnyVid", "-f", "mp4", output_path]
     if use_two_pass:
@@ -173,6 +176,6 @@ async def encode_profile(input_path, output_path, ffmpeg_path="ffmpeg",
     if output.stat().st_size > MAX_OUTPUT_BYTES:
         raise EncodingError("The output exceeds the 48 MB limit for Telegram delivery.")
     result = await probe_video(output_path, ffprobe_path)
-    if result.has_audio and not info.has_audio:
-        raise EncodingError("Output validation failed: unexpected audio stream.")
+    if result.has_audio != encode_audio:
+        raise EncodingError("Output validation failed: audio stream does not match the selected mode.")
     return info, result, plan
