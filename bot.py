@@ -9,8 +9,9 @@ from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
-from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup,
-                      InputFile, MenuButtonCommands, ReplyParameters, Update)
+from telegram import (BotCommand, BotCommandScopeChat, InlineKeyboardButton,
+                      InlineKeyboardMarkup, InputFile, MenuButtonCommands,
+                      ReplyParameters, Update)
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
@@ -49,6 +50,7 @@ ALLOWED_USER_IDS = _parse_allowed_user_ids(os.getenv("ALLOWED_USER_IDS", ""))
 pending_videos: dict[str, tuple[int, int, str, object]] = {}
 encoding_semaphore = asyncio.Semaphore(1)
 USER_STORE = None
+ADMIN_USER_IDS = frozenset()
 
 DIAGNOSTICS = {
     "INPUT_TOO_LARGE": "The input video exceeds the 20 MB limit. Send a smaller file.",
@@ -494,7 +496,7 @@ async def post_init(application: Application):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     # BOT_ADMIN_IDS is preferred. For the first upgrade, if it is not set,
     # the first ID in the existing ALLOWED_USER_IDS list becomes the administrator.
-    global USER_STORE
+    global USER_STORE, ADMIN_USER_IDS
     configured_admins = _parse_allowed_user_ids(os.getenv("BOT_ADMIN_IDS", ""))
     first_legacy_id = next(
         (int(item.strip()) for item in os.getenv("ALLOWED_USER_IDS", "").split(",")
@@ -504,6 +506,7 @@ async def post_init(application: Application):
     admin_ids = configured_admins or (
         frozenset({first_legacy_id}) if first_legacy_id else frozenset()
     )
+    ADMIN_USER_IDS = admin_ids
     USER_STORE = SettingsStore(
         str(DATABASE_PATH), initial_user_ids=ALLOWED_USER_IDS,
         admin_user_ids=admin_ids)
@@ -512,13 +515,19 @@ async def post_init(application: Application):
         logger.error("No administrator ID configured; user management is disabled.")
     if not ALLOWED_USER_IDS:
         logger.warning("ALLOWED_USER_IDS is empty; existing database users remain available.")
-    await application.bot.set_my_commands([
+    public_commands = [
         BotCommand("start", "Start AnyVid"),
         BotCommand("default_compression", "Default Compression"),
         BotCommand("monthly", "Monthly Usage"),
+    ]
+    await application.bot.set_my_commands(public_commands)
+    admin_commands = public_commands + [
         BotCommand("manage_users", "Manage Users"),
         BotCommand("cancel", "Cancel current action"),
-    ])
+    ]
+    for admin_id in ADMIN_USER_IDS:
+        await application.bot.set_my_commands(
+            admin_commands, scope=BotCommandScopeChat(chat_id=admin_id))
     await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
 def main():
