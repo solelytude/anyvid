@@ -196,14 +196,23 @@ async def _fetch_railway_usage():
         await process.communicate()
         raise RailwayUsageError("RAILWAY_TIMEOUT") from exc
     if process.returncode != 0:
-        detail = stderr.decode("utf-8", errors="replace").strip()
-        if "unauthorized" in detail.lower() or "forbidden" in detail.lower():
+        stdout_text = stdout.decode("utf-8", errors="replace").strip()
+        stderr_text = stderr.decode("utf-8", errors="replace").strip()
+        details = []
+        if stderr_text:
+            details.append(f"stderr: {stderr_text}")
+        if stdout_text:
+            details.append(f"stdout: {stdout_text}")
+        detail = "\n".join(details) or "Railway CLI exited without returning an error message."
+        searchable = f"{stderr_text}\n{stdout_text}".lower()
+        if "unauthorized" in searchable or "forbidden" in searchable or "unauthenticated" in searchable:
             code = "RAILWAY_AUTH_FAILED"
-        elif "workspace" in detail.lower():
+        elif "workspace" in searchable:
             code = "RAILWAY_WORKSPACE_INVALID"
         else:
             code = "RAILWAY_QUERY_FAILED"
-        raise RailwayUsageError(code, detail)
+        raise RailwayUsageError(
+            f"{code} (exit code {process.returncode})", detail)
     try:
         data = json.loads(stdout.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -313,9 +322,12 @@ async def monthly_usage(update: Update, context: ContextTypes.DEFAULT_TYPE):
             message += f"\n\nRailway detail: {detail[:350]}"
         await status.edit_text(message)
     except Exception as exc:
-        logger.error("Unexpected Railway usage error: %s", _safe_error_text(exc))
-        await status.edit_text(
-            "Railway usage is currently unavailable.\nDiagnostic: RAILWAY_INTERNAL")
+        detail = _safe_error_text(exc)
+        logger.exception("Unexpected Railway usage error")
+        message = "Railway usage is currently unavailable.\\nDiagnostic: RAILWAY_INTERNAL"
+        if _is_admin(update) and detail:
+            message += f"\\n\\nRailway detail: {detail[:350]}"
+        await status.edit_text(message)
 
 def extract_video(message):
     if message.video:
