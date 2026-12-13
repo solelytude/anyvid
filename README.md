@@ -1,9 +1,10 @@
 # AnyVid
 
-A Telegram video compression bot powered by FFmpeg.
+A private Telegram video compression bot powered by FFmpeg.
 
 ## Features
 - Accepts Telegram videos up to 20 MiB.
+- Restricts every command, callback, and video-processing request to numeric Telegram user IDs in ALLOWED_USER_IDS.
 - Offers five encoding profiles and per-chat default profile settings.
 - Sends the encoded video as a reply to the original message whenever Telegram accepts video delivery.
 - Displays source and output resolution, video bitrate, audio codec/bitrate, and file size in a monospace caption.
@@ -11,6 +12,8 @@ A Telegram video compression bot powered by FFmpeg.
 - Never upscales the source video.
 - Analyzes motion from low-resolution samples and adjusts the target size modestly.
 - Stores each chat's default profile in SQLite.
+- Provides Railway workspace resource usage and billing-cycle reset information through /monthly.
+- Uses predefined diagnostic codes for common download, encoding, validation, and upload failures.
 
 ## Encoding profiles
 
@@ -20,7 +23,7 @@ A Telegram video compression bot powered by FFmpeg.
 | 2 | 640 px long edge (360p class) | Opus 20 kbps | 800 KiB | Two-pass |
 | 3 | 854 px long edge (480p class) | Opus 20 kbps | 1,200 KiB | Single-pass |
 | 4 | 854 px long edge (480p class) | Opus 40 kbps | 1,800 KiB | Single-pass |
-| 5 | 996 px long edge (560p class) | Opus 40 kbps | 2,600 KiB | Single-pass |
+| 5 | 960 px long edge (540p class) | Opus 40 kbps | 2,600 KiB | Single-pass |
 
 Profiles 1 and 2 intentionally share all encoding settings so their pass strategies can be compared directly. Profiles 3-5 progressively allocate more data to video and audio. Target sizes are planning values, not guaranteed final sizes; motion analysis can adjust them by up to 20%.
 
@@ -28,41 +31,41 @@ Profiles 1 and 2 intentionally share all encoding settings so their pass strateg
 - Python 3.11+
 - FFmpeg with libx264 and libopus
 - FFprobe
+- Railway CLI (installed by the Dockerfile for Railway deployments)
 - A Telegram bot token from https://t.me/BotFather
 
 ## Environment variables
-- TELEGRAM_BOT_TOKEN (required)
-- FFMPEG_PATH (default: ffmpeg)
-- FFPROBE_PATH (default: ffprobe)
-- DATA_DIR (default: data)
-- LOG_LEVEL (default: INFO)
+
+- TELEGRAM_BOT_TOKEN — required Telegram bot token.
+- ALLOWED_USER_IDS — required comma-separated list of numeric Telegram user IDs. If empty or invalid, all access is denied.
+- RAILWAY_API_TOKEN — workspace/account token used by /monthly; never share or log it.
+- RAILWAY_WORKSPACE_NAME — Railway workspace name; defaults to My Projects.
+- RAILWAY_CLI_PATH — Railway CLI executable; defaults to railway.
+- FFMPEG_PATH — defaults to ffmpeg.
+- FFPROBE_PATH — defaults to ffprobe.
+- DATA_DIR — defaults to data.
+- LOG_LEVEL — defaults to INFO.
+
+The monthly usage command reports the workspace's measured resource usage, estimated usage when available, and the exact billing-period end returned by Railway. The Railway usage summary does not reliably identify the account's plan or remaining promotional/free credit, so AnyVid does not guess those values.
 
 ## Local setup
 
-```powershell
-git clone https://github.com/solelytude/anyvid.git
-cd anyvid
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-Copy-Item .env.example .env
-python bot.py
-```
+Clone the repository, create a Python 3.11 virtual environment, install requirements.txt, copy .env.example to .env, then run python bot.py.
 
-Set TELEGRAM_BOT_TOKEN in .env before running. Never commit the bot token or share it in logs.
+Set TELEGRAM_BOT_TOKEN and ALLOWED_USER_IDS in .env before running. For local /monthly support, also install Railway CLI and set RAILWAY_API_TOKEN and RAILWAY_WORKSPACE_NAME. Never commit tokens or share them in logs.
 
 ## Bot commands
-- /start — Start the bot
-- /menu — View or change the default encoding profile
-- /help — Show help
 
-Send or forward a video, select a profile, and wait for the encoded reply.
+- /start — Start AnyVid.
+- /default_compression — View or change the default encoding profile.
+- /monthly — View Railway workspace usage and billing-cycle reset date.
+
+## Private access
+
+Set ALLOWED_USER_IDS in Railway Variables to a comma-separated list of numeric Telegram user IDs. For the bot owner only, use the owner's ID. To invite additional users, append their IDs separated by commas. An empty or invalid allowlist denies everyone.
 
 ## Tests
 
-```powershell
-python -m unittest discover -s tests -v
-```
+Run: python -m unittest discover -s tests -v
 
 GitHub Actions runs tests and Python syntax checks on pushes and pull requests.
