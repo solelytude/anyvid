@@ -324,9 +324,9 @@ async def monthly_usage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as exc:
         detail = _safe_error_text(exc)
         logger.exception("Unexpected Railway usage error")
-        message = "Railway usage is currently unavailable.\\nDiagnostic: RAILWAY_INTERNAL"
+        message = "Railway usage is currently unavailable.\nDiagnostic: RAILWAY_INTERNAL"
         if _is_admin(update) and detail:
-            message += f"\\n\\nRailway detail: {detail[:350]}"
+            message += f"\n\nRailway detail: {detail[:350]}"
         await status.edit_text(message)
 
 def extract_video(message):
