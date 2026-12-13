@@ -3,27 +3,27 @@ FROM python:3.11-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-# Install FFmpeg (includes ffprobe) and remove apt package lists afterward.
+# FFmpeg/FFprobe are used for encoding. Railway CLI is used only to read
+# workspace billing-period usage when an authorized user runs /monthly.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl bash \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL https://railway.com/install.sh -o /tmp/railway-install.sh \
+    && bash /tmp/railway-install.sh --yes --bin-dir /usr/local/bin \
+    && rm -f /tmp/railway-install.sh
 
 WORKDIR /app
 
-# Install Python dependencies separately to improve Docker layer caching.
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir -r requirements.txt
 
-# Copy the complete application.
 COPY . .
 
-# Create a writable data directory for the SQLite settings database.
 RUN useradd --create-home --uid 10001 app \
     && mkdir -p /app/data \
     && chown -R app:app /app
 
 USER app
 
-# Railway runs the bot as a worker; no inbound HTTP port is required.
 CMD ["python", "bot.py"]
