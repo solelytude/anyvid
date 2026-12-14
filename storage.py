@@ -181,8 +181,8 @@ class SettingsStore:
         return [dict(row) for row in rows]
 
     def cancel_video_jobs(self, *, chat_id, user_id, include_active=False):
-        states = ("queued", "waiting_selection", "processing") if include_active else (
-            "queued", "waiting_selection")
+        states = ("intake", "queued", "waiting_selection", "processing") if include_active else (
+            "intake", "queued", "waiting_selection")
         placeholders = ",".join("?" for _ in states)
         cursor = self._connection.execute(
             f"UPDATE video_jobs SET state = 'cancelled' WHERE chat_id = ? AND user_id = ? "
