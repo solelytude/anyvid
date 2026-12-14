@@ -12,7 +12,7 @@ class SettingsStore:
         self._connection.execute("""
             CREATE TABLE IF NOT EXISTS chat_settings (
                 chat_id INTEGER PRIMARY KEY,
-                default_profile_id INTEGER NOT NULL DEFAULT 1
+                default_profile_id INTEGER NOT NULL DEFAULT 2
             )
         """)
         self._connection.execute("""
@@ -27,6 +27,31 @@ class SettingsStore:
                 value TEXT NOT NULL
             )
         """)
+
+        self._connection.execute("""
+            CREATE TABLE IF NOT EXISTS video_jobs (
+                queue_order INTEGER PRIMARY KEY AUTOINCREMENT,
+                token TEXT NOT NULL UNIQUE,
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                file_id TEXT NOT NULL,
+                file_size INTEGER,
+                file_name TEXT,
+                original_message_id INTEGER NOT NULL,
+                media_group_id TEXT,
+                status_message_id INTEGER,
+                state TEXT NOT NULL,
+                selected_profile_id INTEGER,
+                include_audio INTEGER NOT NULL DEFAULT 1,
+                display_name TEXT,
+                menu_deadline REAL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        self._connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_video_jobs_state_order ON video_jobs(state, queue_order)"
+        )
+
         self._connection.commit()
 
         # Import the existing environment allowlist once, preserving access on upgrade.
@@ -58,7 +83,7 @@ class SettingsStore:
             "SELECT default_profile_id FROM chat_settings WHERE chat_id = ?",
             (chat_id,),
         ).fetchone()
-        return int(row[0]) if row else 1
+        return int(row[0]) if row else 2
 
     def set_default_profile(self, chat_id: int, profile_id: int) -> None:
         self._connection.execute("""
@@ -101,6 +126,74 @@ class SettingsStore:
             "SELECT user_id FROM allowed_users ORDER BY user_id"
         ).fetchall()
         return [int(row[0]) for row in rows]
+
+
+    def add_video_job(self, *, token, chat_id, user_id, file_id, file_size,
+                      file_name, original_message_id, media_group_id=None,
+                      status_message_id=None, state="queued",
+                      selected_profile_id=None, include_audio=True,
+                      display_name=None, menu_deadline=None):
+        self._connection.execute("""
+            INSERT INTO video_jobs (
+                token, chat_id, user_id, file_id, file_size, file_name,
+                original_message_id, media_group_id, status_message_id, state,
+                selected_profile_id, include_audio, display_name, menu_deadline
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (token, int(chat_id), int(user_id), file_id, file_size, file_name,
+              int(original_message_id), str(media_group_id) if media_group_id else None,
+              status_message_id, state, selected_profile_id, int(bool(include_audio)),
+              display_name, menu_deadline))
+        self._connection.commit()
+
+    def update_video_job(self, token, **fields):
+        allowed = {
+            "status_message_id", "state", "selected_profile_id", "include_audio",
+            "display_name", "menu_deadline",
+        }
+        updates = [(key, int(value) if key == "include_audio" else value)
+                   for key, value in fields.items() if key in allowed]
+        if not updates:
+            return
+        assignments = ", ".join(f"{key} = ?" for key, _ in updates)
+        self._connection.execute(
+            f"UPDATE video_jobs SET {assignments} WHERE token = ?",
+            tuple(value for _, value in updates) + (token,))
+        self._connection.commit()
+
+    def get_video_job(self, token):
+        self._connection.row_factory = sqlite3.Row
+        row = self._connection.execute(
+            "SELECT * FROM video_jobs WHERE token = ?", (token,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_video_jobs(self, states=None):
+        self._connection.row_factory = sqlite3.Row
+        if states:
+            placeholders = ",".join("?" for _ in states)
+            rows = self._connection.execute(
+                f"SELECT * FROM video_jobs WHERE state IN ({placeholders}) ORDER BY queue_order",
+                tuple(states)).fetchall()
+        else:
+            rows = self._connection.execute(
+                "SELECT * FROM video_jobs ORDER BY queue_order"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def cancel_video_jobs(self, *, chat_id, user_id, include_active=False):
+        states = ("intake", "queued", "waiting_selection", "processing") if include_active else (
+            "intake", "queued", "waiting_selection")
+        placeholders = ",".join("?" for _ in states)
+        cursor = self._connection.execute(
+            f"UPDATE video_jobs SET state = 'cancelled' WHERE chat_id = ? AND user_id = ? "
+            f"AND state IN ({placeholders})",
+            (int(chat_id), int(user_id), *states))
+        self._connection.commit()
+        return cursor.rowcount
+
+    def delete_video_job(self, token):
+        self._connection.execute("DELETE FROM video_jobs WHERE token = ?", (token,))
+        self._connection.commit()
 
     def close(self) -> None:
         self._connection.close()

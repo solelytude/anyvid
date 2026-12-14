@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -58,10 +59,11 @@ class VideoJob:
     status_message: object
     selection: asyncio.Future
     default_profile_id: int
+    file_size: int | None = None
 
     @property
     def pending(self):
-        return (self.chat_id, self.user_id, self.file_id, self.original_message)
+        return (self.chat_id, self.user_id, self.file_id, self.original_message, self.file_size)
 
 
 pending_videos: dict[str, VideoJob] = {}
@@ -109,7 +111,7 @@ async def _deny_access(update):
 def profile_keyboard():
     return InlineKeyboardMarkup([[
         InlineKeyboardButton(f"Level {6 - profile_id}", callback_data=f"default:{profile_id}")
-        for profile_id in sorted(PROFILES)
+        for profile_id in sorted(PROFILES, reverse=True)
     ]])
 
 def video_keyboard(token):
@@ -137,9 +139,9 @@ def _audio_description(info):
     return f"{(info.audio_codec or 'Unknown').upper()} {_bitrate(info.audio_bitrate_bps)}"
 
 def _caption(profile, source, output, display_name=None):
-    method = "Two-pass" if profile.use_two_pass else "Single-pass"
+    method = " (2-pass)" if profile.use_two_pass else ""
     lines = [
-        f"{display_name or profile.name} ({method})",
+        f"{display_name or profile.name}{method}",
         f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
         f"Video bitrate: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
         f"Audio: {_audio_description(source)} → {_audio_description(output)}",
@@ -154,8 +156,45 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "Welcome to AnyVid!\n\n"
         "Send or forward a video smaller than 20 MB to get started. "
-        "Choose an encoding level, or set your default with /default_compression.\n\n"
-        "Use /monthly to view Railway resource usage and the billing-cycle reset date.")
+        "Use /options to view bot commands and /monthly for Railway resource usage.")
+
+
+async def options_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    lines = [
+        "/manage_users — Manage the authorized users (administrator only)",
+        "/default_compression — Set the default compression level for encoding videos",
+        "/custum_level — Define a custom compression level for encoding videos",
+        "/help — View possible errors and their causes",
+    ]
+    await update.effective_message.reply_text("AnyVid Options\n\n" + "\n".join(lines))
+
+
+async def help_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    lines = ["Possible processing errors and causes:"]
+    for code, description in DIAGNOSTICS.items():
+        lines.append(f"{code}: {description}")
+    lines.extend([
+        "RAILWAY_AUTH_FAILED: Railway rejected the API token or its access scope.",
+        "RAILWAY_WORKSPACE_INVALID: The configured workspace name is incorrect or inaccessible.",
+        "RAILWAY_QUERY_FAILED: Railway CLI could not retrieve usage information.",
+        "RAILWAY_TIMEOUT: Railway did not respond within the allowed time.",
+        "RAILWAY_BAD_RESPONSE: Railway returned data in an unexpected format.",
+    ])
+    await update.effective_message.reply_text("\n".join(lines))
+
+
+async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    await update.effective_message.reply_text("Custom compression levels are not available yet.")
+
 
 async def show_default_compression(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
@@ -363,9 +402,69 @@ def _group_intake_entries(entries):
     return list(groups.values())
 
 
-async def _safe_reply(message, text, reply_markup=None):
+
+class StoredTelegramMessage:
+    def __init__(self, bot, chat_id, message_id):
+        self.bot = bot
+        self.chat_id = int(chat_id)
+        self.message_id = int(message_id)
+
+    async def reply_video(self, **kwargs):
+        return await self.bot.send_video(chat_id=self.chat_id, **kwargs)
+
+    async def reply_document(self, **kwargs):
+        return await self.bot.send_document(chat_id=self.chat_id, **kwargs)
+
+
+class StoredStatusMessage:
+    def __init__(self, bot, chat_id, message_id):
+        self.bot = bot
+        self.chat_id = int(chat_id)
+        self.message_id = int(message_id)
+
+    async def edit_text(self, text, **kwargs):
+        return await self.bot.edit_message_text(
+            chat_id=self.chat_id, message_id=self.message_id, text=text, **kwargs)
+
+    async def edit_reply_markup(self, reply_markup=None):
+        return await self.bot.edit_message_reply_markup(
+            chat_id=self.chat_id, message_id=self.message_id, reply_markup=reply_markup)
+
+    async def delete(self):
+        return await self.bot.delete_message(chat_id=self.chat_id, message_id=self.message_id)
+
+
+def _status_suffix(file_size=None, multiple=False, include_size=False):
+    size = f"\n\n<b>{_mb(file_size) if file_size else 'Unknown'}</b>" if include_size else ""
+    commands = "/cancel"
+    if multiple:
+        commands += "   /cancel_remainings   /cancel_all"
+    return size + "\n\n" + commands
+
+
+def _status_text(stage, file_size, multiple=False):
+    icons = {
+        "waiting": "⌛️ Waiting in queue...",
+        "downloading": "📥 Downloading the original video...",
+        "encoding": "🗜 Encoding...",
+        "uploading": "📤 Encoding complete. Uploading the result...",
+    }
+    if stage == "uploading":
+        return icons[stage]
+    return icons[stage] + _status_suffix(file_size, multiple, stage in {"waiting", "downloading"})
+
+
+def _has_multiple_jobs(application, job):
     try:
-        return await message.reply_text(text, reply_markup=reply_markup)
+        rows = USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing"))
+        return sum(1 for row in rows if row["chat_id"] == job.chat_id and row["user_id"] == job.user_id) > 1
+    except Exception:
+        return False
+
+
+async def _safe_reply(message, text, reply_markup=None, parse_mode=None):
+    try:
+        return await message.reply_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
     except TelegramError:
         logger.exception("Could not send video status message; processing will continue.")
         return None
@@ -376,8 +475,16 @@ async def _expire_video_menu(job, application):
         await asyncio.sleep(5)
         if job.selection.done():
             return
+        row = USER_STORE.get_video_job(job.token)
+        if not row or row["state"] == "cancelled":
+            job.selection.set_result((job.default_profile_id, True,
+                                      f"Compression Level: {6 - job.default_profile_id}"))
+            return
         job.selection.set_result((job.default_profile_id, True,
                                   f"Compression Level: {6 - job.default_profile_id}"))
+        USER_STORE.update_video_job(
+            job.token, state="queued", selected_profile_id=job.default_profile_id,
+            include_audio=True, display_name=f"Compression Level: {6 - job.default_profile_id}")
         pending_videos.pop(job.token, None)
         if job.status_message:
             try:
@@ -403,6 +510,10 @@ async def _flush_video_intake(application, generation):
     for group in _group_intake_entries(batch):
         is_album_batch = bool(group[0].get("media_group_id")) and len(group) > 1
         for entry in group:
+            persisted = application.bot_data["store"].get_video_job(entry["token"])
+            if not persisted or persisted["state"] == "cancelled":
+                application.bot_data["store"].delete_video_job(entry["token"])
+                continue
             default_profile = DEFAULT_PROFILE_ID
             status = None
             selection = None
@@ -420,7 +531,8 @@ async def _flush_video_intake(application, generation):
                 message = entry["message"]
                 if is_album_batch:
                     status = await _safe_reply(
-                        message, "Queued with default compression. Waiting for processing...")
+                        message, _status_text("waiting", entry["file_size"], True),
+                        parse_mode=ParseMode.HTML)
                     selection = asyncio.get_running_loop().create_future()
                     selection.set_result((
                         default_profile, True,
@@ -440,9 +552,19 @@ async def _flush_video_intake(application, generation):
                     token=entry["token"], chat_id=entry["chat_id"],
                     user_id=entry["user_id"], file_id=entry["file_id"],
                     original_message=message, status_message=status,
-                    selection=selection, default_profile_id=default_profile)
+                    selection=selection, default_profile_id=default_profile,
+                    file_size=entry["file_size"])
                 if not is_album_batch:
                     pending_videos[job.token] = job
+                deadline = time.time() + 5 if not is_album_batch else None
+                application.bot_data["store"].update_video_job(
+                    job.token,
+                    status_message_id=status.message_id if status else None,
+                    state="waiting_selection" if not is_album_batch else "queued",
+                    selected_profile_id=default_profile if is_album_batch else None,
+                    include_audio=True,
+                    display_name=f"Compression Level: {6 - default_profile}" if is_album_batch else None,
+                    menu_deadline=deadline)
                 application.bot_data["video_queue"].put_nowait(job)
                 queued = True
 
@@ -482,7 +604,7 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     file_id, file_size, file_name = video_data
     if file_size and file_size > MAX_INPUT_BYTES:
-        await message.reply_text(DIAGNOSTICS["INPUT_TOO_LARGE"])
+        await message.reply_text("❌ " + DIAGNOSTICS["INPUT_TOO_LARGE"])
         return
     application = context.application
     token = uuid.uuid4().hex[:12]
@@ -493,6 +615,11 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "message": message, "media_group_id": message.media_group_id,
     }
     lock = application.bot_data["video_intake_lock"]
+    application.bot_data["store"].add_video_job(
+        token=token, chat_id=entry["chat_id"], user_id=entry["user_id"],
+        file_id=file_id, file_size=file_size, file_name=file_name,
+        original_message_id=message.message_id,
+        media_group_id=message.media_group_id, state="intake")
     async with lock:
         application.bot_data["video_intake"].append(entry)
         application.bot_data["video_intake_generation"] += 1
@@ -503,27 +630,130 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def video_queue_worker(application):
     queue = application.bot_data["video_queue"]
+    store = application.bot_data["store"]
     while True:
         job = await queue.get()
         try:
+            row = store.get_video_job(job.token)
+            if not row or row["state"] == "cancelled":
+                if job.status_message:
+                    try:
+                        await job.status_message.edit_text("❌ Processing cancelled.")
+                    except TelegramError:
+                        pass
+                store.delete_video_job(job.token)
+                pending_videos.pop(job.token, None)
+                continue
             profile_id, include_audio, display_name = await job.selection
+            row = store.get_video_job(job.token)
+            if not row or row["state"] == "cancelled":
+                if job.status_message:
+                    try:
+                        await job.status_message.edit_text("❌ Processing cancelled.")
+                    except TelegramError:
+                        pass
+                store.delete_video_job(job.token)
+                continue
             profile = PROFILES.get(profile_id, PROFILES[DEFAULT_PROFILE_ID])
             pending_videos.pop(job.token, None)
-            await process_video(
+            store.update_video_job(job.token, state="processing")
+            task = asyncio.create_task(process_video(
                 job.pending, profile, job.status_message, application,
-                include_audio=include_audio, display_name=display_name)
+                include_audio=include_audio, display_name=display_name))
+            application.bot_data["active_job"] = job
+            application.bot_data["active_task"] = task
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                application.bot_data["active_job"] = None
+                application.bot_data["active_task"] = None
+            store.delete_video_job(job.token)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Unexpected error in video queue worker.")
             if job.status_message:
                 try:
-                    await job.status_message.edit_text(
-                        DIAGNOSTICS["INTERNAL"])
+                    await job.status_message.edit_text("❌ " + DIAGNOSTICS["INTERNAL"])
                 except TelegramError:
                     pass
+            store.delete_video_job(job.token)
         finally:
             queue.task_done()
+
+
+async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    chat_id, user_id = update.effective_chat.id, update.effective_user.id
+    store = context.application.bot_data["store"]
+    token = context.args[0] if context.args else None
+    active = context.application.bot_data.get("active_job")
+    if active and active.chat_id == chat_id and active.user_id == user_id and (not token or token == active.token):
+        store.update_video_job(active.token, state="cancelled")
+        task = context.application.bot_data.get("active_task")
+        if task and not task.done():
+            task.cancel()
+        await update.effective_message.reply_text("❌ Current processing cancelled.")
+        return
+    rows = store.list_video_jobs(("intake", "queued", "waiting_selection"))
+    target = next((row for row in rows if row["chat_id"] == chat_id and row["user_id"] == user_id and (not token or row["token"] == token)), None)
+    if not target:
+        await update.effective_message.reply_text("There is no active or queued video to cancel.")
+        return
+    store.update_video_job(target["token"], state="cancelled")
+    queued_job = pending_videos.pop(target["token"], None)
+    if queued_job and not queued_job.selection.done():
+        queued_job.selection.set_result((queued_job.default_profile_id, True,
+                                         f"Compression Level: {6 - queued_job.default_profile_id}"))
+    await update.effective_message.reply_text("❌ Queued video cancelled.")
+
+
+
+async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.user_data.get("user_admin_action"):
+        await cancel_user_action(update, context)
+        return
+    await cancel_current(update, context)
+
+
+async def cancel_remainings(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    count = context.application.bot_data["store"].cancel_video_jobs(
+        chat_id=update.effective_chat.id, user_id=update.effective_user.id,
+        include_active=False)
+    for token, job in list(pending_videos.items()):
+        if job.chat_id == update.effective_chat.id and job.user_id == update.effective_user.id:
+            pending_videos.pop(token, None)
+            if not job.selection.done():
+                job.selection.set_result((job.default_profile_id, True,
+                                          f"Compression Level: {6 - job.default_profile_id}"))
+    await update.effective_message.reply_text(f"❌ Cancelled {count} remaining queued video(s). Current processing, if any, will continue.")
+
+
+async def cancel_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    count = context.application.bot_data["store"].cancel_video_jobs(
+        chat_id=update.effective_chat.id, user_id=update.effective_user.id,
+        include_active=True)
+    active = context.application.bot_data.get("active_job")
+    task = context.application.bot_data.get("active_task")
+    if active and active.chat_id == update.effective_chat.id and active.user_id == update.effective_user.id and task and not task.done():
+        task.cancel()
+    for token, job in list(pending_videos.items()):
+        if job.chat_id == update.effective_chat.id and job.user_id == update.effective_user.id:
+            pending_videos.pop(token, None)
+            if not job.selection.done():
+                job.selection.set_result((job.default_profile_id, True,
+                                          f"Compression Level: {6 - job.default_profile_id}"))
+    await update.effective_message.reply_text(f"❌ Cancelled {count} queued/active video job(s).")
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -586,9 +816,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         profile_id = DEFAULT_PROFILE_ID
         display_name = f"Compression Level: {6 - profile_id}"
     job.selection.set_result((profile_id, include_audio, display_name))
+    store.update_video_job(token, state="queued", selected_profile_id=profile_id,
+                           include_audio=include_audio, display_name=display_name)
     pending_videos.pop(token, None)
     await query.edit_message_text(
-        f"Preparing {display_name}... Waiting in queue.")
+        _status_text("waiting", job.file_size, _has_multiple_jobs(context.application, job)),
+        parse_mode=ParseMode.HTML)
     await query.edit_message_reply_markup(reply_markup=None)
 
 def _classify_processing_error(exc, stage):
@@ -623,13 +856,16 @@ def _safe_error_text(exc):
 async def process_video(pending, profile, status_message,
                         context: ContextTypes.DEFAULT_TYPE,
                         include_audio=True, display_name=None):
-    _, _, file_id, original_message = pending
+    _, _, file_id, original_message = pending[:4]
+    file_size = pending[4] if len(pending) > 4 else None
     async with encoding_semaphore:
         stage = "download"
         try:
             if status_message:
                 try:
-                    await status_message.edit_text("Downloading the original video...")
+                    await status_message.edit_text(
+                        _status_text("downloading", file_size, len(USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing"))) > 1),
+                        parse_mode=ParseMode.HTML)
                 except TelegramError:
                     logger.warning("Could not update queued video status.")
             await context.bot.send_chat_action(chat_id=original_message.chat_id,
@@ -643,11 +879,12 @@ async def process_video(pending, profile, status_message,
                 if input_path.stat().st_size > MAX_INPUT_BYTES:
                     raise EncodingError("The downloaded file is larger than 20 MB.")
                 stage = "encode"
-                status_text = (f"Encoding... {display_name}" if display_name
-                               else f"Encoding... Compression Level: {6 - profile.profile_id}")
+                multiple = len(USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))) > 1
+                level_label = display_name or f"Compression Level: {6 - profile.profile_id}"
+                status_text = "🗜 Encoding... " + level_label + _status_suffix(multiple=multiple)
                 if status_message:
                     try:
-                        await status_message.edit_text(status_text)
+                        await status_message.edit_text(status_text, parse_mode=ParseMode.HTML)
                     except TelegramError:
                         logger.warning("Could not update encoding status.")
                 source_info, output_info, _ = await encode_profile(
@@ -661,7 +898,9 @@ async def process_video(pending, profile, status_message,
                 stage = "upload"
                 if status_message:
                     try:
-                        await status_message.edit_text("Encoding complete. Uploading the result...")
+                        await status_message.edit_text(
+                            _status_text("uploading", file_size, len(USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))) > 1),
+                            parse_mode=ParseMode.HTML)
                     except TelegramError:
                         logger.warning("Could not update upload status.")
                 caption = _caption(profile, source_info, output_info, display_name)
@@ -694,9 +933,16 @@ async def process_video(pending, profile, status_message,
             if status_message:
                 try:
                     await status_message.edit_text(
-                        f"Processing failed [{code}]:\n{DIAGNOSTICS.get(code, DIAGNOSTICS['INTERNAL'])}")
+                        f"❌ Processing failed [{code}]:\n{DIAGNOSTICS.get(code, DIAGNOSTICS['INTERNAL'])}")
                 except TelegramError:
                     pass
+        except asyncio.CancelledError:
+            if status_message:
+                try:
+                    await status_message.edit_text("❌ Processing cancelled.")
+                except TelegramError:
+                    pass
+            raise
 
 async def post_init(application: Application):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -718,10 +964,52 @@ async def post_init(application: Application):
         admin_user_ids=admin_ids)
     application.bot_data["store"] = USER_STORE
     application.bot_data["video_queue"] = asyncio.Queue()
+    application.bot_data["active_job"] = None
+    application.bot_data["active_task"] = None
     application.bot_data["video_intake"] = []
     application.bot_data["video_intake_lock"] = asyncio.Lock()
     application.bot_data["video_intake_task"] = None
     application.bot_data["video_intake_generation"] = 0
+
+    # Recover all unfinished jobs after a process restart. A job interrupted
+    # during encoding is restarted from the original Telegram file.
+    for row in USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing")):
+        token = row["token"]
+        profile_id = row["selected_profile_id"] or USER_STORE.get_default_profile(row["chat_id"])
+        if profile_id not in PROFILES:
+            profile_id = DEFAULT_PROFILE_ID
+        if row["state"] in {"intake", "processing", "waiting_selection"}:
+            USER_STORE.update_video_job(
+                token, state="queued", selected_profile_id=profile_id,
+                include_audio=bool(row["include_audio"]),
+                display_name=row["display_name"] or f"Compression Level: {6 - profile_id}")
+        selection = asyncio.get_running_loop().create_future()
+        selection.set_result((
+            profile_id, bool(row["include_audio"]),
+            row["display_name"] or f"Compression Level: {6 - profile_id}"))
+        original = StoredTelegramMessage(
+            application.bot, row["chat_id"], row["original_message_id"])
+        status = (StoredStatusMessage(application.bot, row["chat_id"], row["status_message_id"])
+                  if row["status_message_id"] else None)
+        if status:
+            try:
+                same_owner_pending = [
+                    item for item in USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))
+                    if item["chat_id"] == row["chat_id"] and item["user_id"] == row["user_id"]
+                ]
+                await status.edit_text(
+                    _status_text("waiting", row["file_size"], len(same_owner_pending) > 1),
+                    parse_mode=ParseMode.HTML)
+                await status.edit_reply_markup(reply_markup=None)
+            except TelegramError:
+                logger.warning("Could not refresh a recovered queue status message.")
+        job = VideoJob(
+            token=token, chat_id=row["chat_id"], user_id=row["user_id"],
+            file_id=row["file_id"], original_message=original,
+            status_message=status, selection=selection,
+            default_profile_id=profile_id, file_size=row["file_size"])
+        application.bot_data["video_queue"].put_nowait(job)
+
     application.create_task(video_queue_worker(application))
     if not admin_ids:
         logger.error("No administrator ID configured; user management is disabled.")
@@ -729,14 +1017,11 @@ async def post_init(application: Application):
         logger.warning("ALLOWED_USER_IDS is empty; existing database users remain available.")
     public_commands = [
         BotCommand("start", "Start AnyVid"),
-        BotCommand("default_compression", "Default Compression"),
+        BotCommand("options", "AnyVid options"),
         BotCommand("monthly", "Monthly Usage"),
     ]
     await application.bot.set_my_commands(public_commands)
-    admin_commands = public_commands + [
-        BotCommand("manage_users", "Manage Users"),
-        BotCommand("cancel", "Cancel current action"),
-    ]
+    admin_commands = public_commands
     for admin_id in ADMIN_USER_IDS:
         await application.bot.set_my_commands(
             admin_commands, scope=BotCommandScopeChat(chat_id=admin_id))
@@ -747,10 +1032,15 @@ def main():
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing. Set it in your environment variables.")
     application = (Application.builder().token(BOT_TOKEN).post_init(post_init).build())
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("options", options_menu))
+    application.add_handler(CommandHandler("help", help_menu))
+    application.add_handler(CommandHandler("custum_level", custom_level_placeholder))
     application.add_handler(CommandHandler("default_compression", show_default_compression))
     application.add_handler(CommandHandler("monthly", monthly_usage))
     application.add_handler(CommandHandler("manage_users", manage_users))
-    application.add_handler(CommandHandler("cancel", cancel_user_action))
+    application.add_handler(CommandHandler("cancel", cancel_command))
+    application.add_handler(CommandHandler("cancel_remainings", cancel_remainings))
+    application.add_handler(CommandHandler("cancel_all", cancel_all))
     application.add_handler(CallbackQueryHandler(handle_callback))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_admin_text))
     application.add_handler(MessageHandler(filters.VIDEO | filters.Document.VIDEO, receive_video))

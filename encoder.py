@@ -69,6 +69,11 @@ async def _run_process(*command: str, timeout_seconds=300, capture_stdout=True):
         process.kill()
         await process.communicate()
         raise EncodingError(f"FFmpeg process timed out after {timeout_seconds} seconds.") from exc
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            process.kill()
+        await process.communicate()
+        raise
     if process.returncode != 0:
         details = stderr.decode("utf-8", errors="replace").strip()
         raise EncodingError(details[-2500:] or "FFmpeg process failed.")
