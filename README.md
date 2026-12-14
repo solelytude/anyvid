@@ -22,11 +22,11 @@ A private Telegram video compression bot powered by FFmpeg.
 
 | Profile | Resolution limit | Audio | Target per 30 seconds | Method |
 |---|---:|---:|---:|---|
-| 1 | 426 px long edge (240p class) | Opus 20 kbps | 560 KiB | Two-pass |
-| 2 | 640 px long edge (360p class) | Opus 20 kbps | 800 KiB | Single-pass (default) |
+| 5 | 426 px long edge (240p class) | Opus 20 kbps | 560 KiB | Two-pass |
+| 4 | 640 px long edge (360p class) | Opus 20 kbps | 800 KiB | Single-pass (default) |
 | 3 | 854 px long edge (480p class) | Opus 20 kbps | 1,200 KiB | Single-pass |
-| 4 | 854 px long edge (480p class) | Opus 40 kbps | 1,800 KiB | Single-pass |
-| 5 | 960 px long edge (540p class) | Opus 40 kbps | 2,600 KiB | Single-pass |
+| 2 | 854 px long edge (480p class) | Opus 40 kbps | 1,800 KiB | Single-pass |
+| 1 | 960 px long edge (540p class) | Opus 40 kbps | 2,600 KiB | Single-pass |
 
 Level 5 targets 30% less data than Level 4 and uses two-pass encoding. Target sizes are planning values, not guaranteed final sizes; motion analysis can adjust them by up to 20%.
 
