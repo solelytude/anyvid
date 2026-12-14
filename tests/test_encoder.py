@@ -31,10 +31,10 @@ class ProfileConfigurationTests(unittest.TestCase):
     def test_profile_tiers(self):
         self.assertEqual([PROFILE_1.max_dimension, PROFILE_3.max_dimension,
                           PROFILE_4.max_dimension, PROFILE_5.max_dimension],
-                         [426, 854, 854, 640])
+                         [426, 854, 854, 960])
         self.assertLess(PROFILE_1.target_kib_per_30_seconds, PROFILE_2.target_kib_per_30_seconds)
         self.assertEqual(PROFILE_1.target_kib_per_30_seconds, int(PROFILE_2.target_kib_per_30_seconds * 0.7))
-        self.assertEqual([p.audio_bitrate_kbps for p in PROFILES.values()], [20, 20, 20, 40, 20])
+        self.assertEqual([p.audio_bitrate_kbps for p in PROFILES.values()], [20, 20, 20, 40, 40])
 
 
 class BitratePlanningTests(unittest.TestCase):
