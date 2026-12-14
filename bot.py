@@ -475,6 +475,9 @@ async def _expire_video_menu(job, application):
             return
         job.selection.set_result((job.default_profile_id, True,
                                   f"Compression Level: {6 - job.default_profile_id}"))
+        USER_STORE.update_video_job(
+            job.token, state="queued", selected_profile_id=job.default_profile_id,
+            include_audio=True, display_name=f"Compression Level: {6 - job.default_profile_id}")
         pending_videos.pop(job.token, None)
         if job.status_message:
             try:
@@ -517,7 +520,8 @@ async def _flush_video_intake(application, generation):
                 message = entry["message"]
                 if is_album_batch:
                     status = await _safe_reply(
-                        message, "Queued with default compression. Waiting for processing...")
+                        message, _status_text("waiting", entry["file_size"], True),
+                        parse_mode=ParseMode.HTML)
                     selection = asyncio.get_running_loop().create_future()
                     selection.set_result((
                         default_profile, True,
@@ -537,9 +541,23 @@ async def _flush_video_intake(application, generation):
                     token=entry["token"], chat_id=entry["chat_id"],
                     user_id=entry["user_id"], file_id=entry["file_id"],
                     original_message=message, status_message=status,
-                    selection=selection, default_profile_id=default_profile)
+                    selection=selection, default_profile_id=default_profile,
+                    file_size=entry["file_size"])
                 if not is_album_batch:
                     pending_videos[job.token] = job
+                deadline = time.time() + 5 if not is_album_batch else None
+                application.bot_data["store"].add_video_job(
+                    token=job.token, chat_id=job.chat_id, user_id=job.user_id,
+                    file_id=job.file_id, file_size=entry["file_size"],
+                    file_name=entry["file_name"],
+                    original_message_id=message.message_id,
+                    media_group_id=entry["media_group_id"],
+                    status_message_id=status.message_id if status else None,
+                    state="waiting_selection" if not is_album_batch else "queued",
+                    selected_profile_id=default_profile if is_album_batch else None,
+                    include_audio=True,
+                    display_name=f"Compression Level: {6 - default_profile}" if is_album_batch else None,
+                    menu_deadline=deadline)
                 application.bot_data["video_queue"].put_nowait(job)
                 queued = True
 
@@ -683,6 +701,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         profile_id = DEFAULT_PROFILE_ID
         display_name = f"Compression Level: {6 - profile_id}"
     job.selection.set_result((profile_id, include_audio, display_name))
+    store.update_video_job(token, state="queued", selected_profile_id=profile_id,
+                           include_audio=include_audio, display_name=display_name)
     pending_videos.pop(token, None)
     await query.edit_message_text(
         f"Preparing {display_name}... Waiting in queue.")
