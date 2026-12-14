@@ -449,6 +449,8 @@ def _status_text(stage, file_size, multiple=False):
         "encoding": "🗜 Encoding...",
         "uploading": "📤 Encoding complete. Uploading the result...",
     }
+    if stage == "uploading":
+        return icons[stage]
     return icons[stage] + _status_suffix(file_size, multiple, stage in {"waiting", "downloading"})
 
 
@@ -977,6 +979,14 @@ async def post_init(application: Application):
             application.bot, row["chat_id"], row["original_message_id"])
         status = (StoredStatusMessage(application.bot, row["chat_id"], row["status_message_id"])
                   if row["status_message_id"] else None)
+        if status:
+            try:
+                await status.edit_text(
+                    _status_text("waiting", row["file_size"], True),
+                    parse_mode=ParseMode.HTML)
+                await status.edit_reply_markup(reply_markup=None)
+            except TelegramError:
+                logger.warning("Could not refresh a recovered queue status message.")
         job = VideoJob(
             token=token, chat_id=row["chat_id"], user_id=row["user_id"],
             file_id=row["file_id"], original_message=original,
@@ -993,9 +1003,6 @@ async def post_init(application: Application):
         BotCommand("start", "Start AnyVid"),
         BotCommand("options", "AnyVid options"),
         BotCommand("monthly", "Monthly Usage"),
-        BotCommand("cancel", "Cancel current video"),
-        BotCommand("cancel_remainings", "Cancel queued videos"),
-        BotCommand("cancel_all", "Cancel all video jobs"),
     ]
     await application.bot.set_my_commands(public_commands)
     admin_commands = public_commands
