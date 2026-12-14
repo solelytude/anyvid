@@ -618,27 +618,105 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def video_queue_worker(application):
     queue = application.bot_data["video_queue"]
+    store = application.bot_data["store"]
     while True:
         job = await queue.get()
         try:
+            row = store.get_video_job(job.token)
+            if not row or row["state"] == "cancelled":
+                if job.status_message:
+                    try:
+                        await job.status_message.edit_text("❌ Processing cancelled.")
+                    except TelegramError:
+                        pass
+                store.delete_video_job(job.token)
+                pending_videos.pop(job.token, None)
+                continue
             profile_id, include_audio, display_name = await job.selection
+            row = store.get_video_job(job.token)
+            if not row or row["state"] == "cancelled":
+                continue
             profile = PROFILES.get(profile_id, PROFILES[DEFAULT_PROFILE_ID])
             pending_videos.pop(job.token, None)
-            await process_video(
+            store.update_video_job(job.token, state="processing")
+            task = asyncio.create_task(process_video(
                 job.pending, profile, job.status_message, application,
-                include_audio=include_audio, display_name=display_name)
+                include_audio=include_audio, display_name=display_name))
+            application.bot_data["active_job"] = job
+            application.bot_data["active_task"] = task
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                application.bot_data["active_job"] = None
+                application.bot_data["active_task"] = None
+            store.delete_video_job(job.token)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Unexpected error in video queue worker.")
             if job.status_message:
                 try:
-                    await job.status_message.edit_text(
-                        DIAGNOSTICS["INTERNAL"])
+                    await job.status_message.edit_text("❌ " + DIAGNOSTICS["INTERNAL"])
                 except TelegramError:
                     pass
+            store.delete_video_job(job.token)
         finally:
             queue.task_done()
+
+
+async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    chat_id, user_id = update.effective_chat.id, update.effective_user.id
+    store = context.application.bot_data["store"]
+    token = context.args[0] if context.args else None
+    active = context.application.bot_data.get("active_job")
+    if active and active.chat_id == chat_id and active.user_id == user_id and (not token or token == active.token):
+        store.update_video_job(active.token, state="cancelled")
+        task = context.application.bot_data.get("active_task")
+        if task and not task.done():
+            task.cancel()
+        await update.effective_message.reply_text("❌ Current processing cancelled.")
+        return
+    rows = store.list_video_jobs(("queued", "waiting_selection"))
+    target = next((row for row in rows if row["chat_id"] == chat_id and row["user_id"] == user_id and (not token or row["token"] == token)), None)
+    if not target:
+        await update.effective_message.reply_text("There is no active or queued video to cancel.")
+        return
+    store.update_video_job(target["token"], state="cancelled")
+    pending_videos.pop(target["token"], None)
+    await update.effective_message.reply_text("❌ Queued video cancelled.")
+
+
+async def cancel_remainings(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    count = context.application.bot_data["store"].cancel_video_jobs(
+        chat_id=update.effective_chat.id, user_id=update.effective_user.id,
+        include_active=False)
+    for token, job in list(pending_videos.items()):
+        if job.chat_id == update.effective_chat.id and job.user_id == update.effective_user.id:
+            pending_videos.pop(token, None)
+    await update.effective_message.reply_text(f"❌ Cancelled {count} remaining queued video(s). Current processing, if any, will continue.")
+
+
+async def cancel_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    count = context.application.bot_data["store"].cancel_video_jobs(
+        chat_id=update.effective_chat.id, user_id=update.effective_user.id,
+        include_active=True)
+    active = context.application.bot_data.get("active_job")
+    task = context.application.bot_data.get("active_task")
+    if active and active.chat_id == update.effective_chat.id and active.user_id == update.effective_user.id and task and not task.done():
+        task.cancel()
+    pending_videos.clear()
+    await update.effective_message.reply_text(f"❌ Cancelled {count} queued/active video job(s).")
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
