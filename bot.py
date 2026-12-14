@@ -473,6 +473,11 @@ async def _expire_video_menu(job, application):
         await asyncio.sleep(5)
         if job.selection.done():
             return
+        row = USER_STORE.get_video_job(job.token)
+        if not row or row["state"] == "cancelled":
+            job.selection.set_result((job.default_profile_id, True,
+                                      f"Compression Level: {6 - job.default_profile_id}"))
+            return
         job.selection.set_result((job.default_profile_id, True,
                                   f"Compression Level: {6 - job.default_profile_id}"))
         USER_STORE.update_video_job(
@@ -687,8 +692,19 @@ async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("There is no active or queued video to cancel.")
         return
     store.update_video_job(target["token"], state="cancelled")
-    pending_videos.pop(target["token"], None)
+    queued_job = pending_videos.pop(target["token"], None)
+    if queued_job and not queued_job.selection.done():
+        queued_job.selection.set_result((queued_job.default_profile_id, True,
+                                         f"Compression Level: {6 - queued_job.default_profile_id}"))
     await update.effective_message.reply_text("❌ Queued video cancelled.")
+
+
+
+async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.user_data.get("user_admin_action"):
+        await cancel_user_action(update, context)
+        return
+    await cancel_current(update, context)
 
 
 async def cancel_remainings(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -701,6 +717,9 @@ async def cancel_remainings(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for token, job in list(pending_videos.items()):
         if job.chat_id == update.effective_chat.id and job.user_id == update.effective_user.id:
             pending_videos.pop(token, None)
+            if not job.selection.done():
+                job.selection.set_result((job.default_profile_id, True,
+                                          f"Compression Level: {6 - job.default_profile_id}"))
     await update.effective_message.reply_text(f"❌ Cancelled {count} remaining queued video(s). Current processing, if any, will continue.")
 
 
@@ -718,6 +737,9 @@ async def cancel_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for token, job in list(pending_videos.items()):
         if job.chat_id == update.effective_chat.id and job.user_id == update.effective_user.id:
             pending_videos.pop(token, None)
+            if not job.selection.done():
+                job.selection.set_result((job.default_profile_id, True,
+                                          f"Compression Level: {6 - job.default_profile_id}"))
     await update.effective_message.reply_text(f"❌ Cancelled {count} queued/active video job(s).")
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -993,7 +1015,7 @@ def main():
     application.add_handler(CommandHandler("default_compression", show_default_compression))
     application.add_handler(CommandHandler("monthly", monthly_usage))
     application.add_handler(CommandHandler("manage_users", manage_users))
-    application.add_handler(CommandHandler("cancel", cancel_current))
+    application.add_handler(CommandHandler("cancel", cancel_command))
     application.add_handler(CommandHandler("cancel_remainings", cancel_remainings))
     application.add_handler(CommandHandler("cancel_all", cancel_all))
     application.add_handler(CallbackQueryHandler(handle_callback))
