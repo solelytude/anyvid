@@ -11,7 +11,10 @@ A private Telegram video compression bot powered by FFmpeg.
 - Uses H.264 video, Opus audio, and MP4 output.
 - Never upscales the source video.
 - Analyzes motion from low-resolution samples and adjusts the target size modestly.
-- Stores each chat's default profile and authorized-user list in SQLite.
+- Stores each chat's default profile, authorized-user list, and persistent video queue in SQLite.
+- Restores unfinished queue jobs after a process restart and processes only one video at a time.
+- Supports /cancel, /cancel_remainings, and /cancel_all for queue control.
+- Displays /options with command descriptions and /help with diagnostic explanations.
 - Provides Railway workspace resource usage and billing-cycle reset information through /monthly.
 - Uses predefined diagnostic codes for common download, encoding, validation, and upload failures.
 
@@ -19,13 +22,13 @@ A private Telegram video compression bot powered by FFmpeg.
 
 | Profile | Resolution limit | Audio | Target per 30 seconds | Method |
 |---|---:|---:|---:|---|
-| 1 | 640 px long edge (360p class) | Opus 20 kbps | 800 KiB | Single-pass |
-| 2 | 640 px long edge (360p class) | Opus 20 kbps | 800 KiB | Two-pass |
+| 1 | 426 px long edge (240p class) | Opus 20 kbps | 560 KiB | Two-pass |
+| 2 | 640 px long edge (360p class) | Opus 20 kbps | 800 KiB | Single-pass (default) |
 | 3 | 854 px long edge (480p class) | Opus 20 kbps | 1,200 KiB | Single-pass |
 | 4 | 854 px long edge (480p class) | Opus 40 kbps | 1,800 KiB | Single-pass |
 | 5 | 960 px long edge (540p class) | Opus 40 kbps | 2,600 KiB | Single-pass |
 
-Profiles 1 and 2 intentionally share all encoding settings so their pass strategies can be compared directly. Profiles 3-5 progressively allocate more data to video and audio. Target sizes are planning values, not guaranteed final sizes; motion analysis can adjust them by up to 20%.
+Level 5 targets 30% less data than Level 4 and uses two-pass encoding. Target sizes are planning values, not guaranteed final sizes; motion analysis can adjust them by up to 20%.
 
 ## Requirements
 - Python 3.11+
@@ -58,10 +61,15 @@ Set TELEGRAM_BOT_TOKEN and ALLOWED_USER_IDS in .env before running. For local /m
 ## Bot commands
 
 - /start — Start AnyVid.
-- /default_compression — View or change the default encoding profile.
+- /options — List available bot commands.
+- /default_compression — View or change the default encoding profile (under /options).
 - /monthly — View Railway workspace usage and billing-cycle reset date.
-- /manage_users — Open the administrator-only user management panel.
-- /cancel — Cancel an active add/remove user prompt.
+- /manage_users — Open the administrator-only user management panel (under /options).
+- /help — List common processing errors and their causes (under /options).
+- /custum_level — Placeholder for future custom compression settings (under /options).
+- /cancel — Cancel the current user's active or next queued video.
+- /cancel_remainings — Cancel queued videos while allowing the active video to finish.
+- /cancel_all — Cancel active and queued videos.
 
 ## Private access
 
