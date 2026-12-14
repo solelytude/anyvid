@@ -63,7 +63,7 @@ class VideoJob:
 
     @property
     def pending(self):
-        return (self.chat_id, self.user_id, self.file_id, self.original_message)
+        return (self.chat_id, self.user_id, self.file_id, self.original_message, self.file_size)
 
 
 pending_videos: dict[str, VideoJob] = {}
@@ -740,13 +740,16 @@ def _safe_error_text(exc):
 async def process_video(pending, profile, status_message,
                         context: ContextTypes.DEFAULT_TYPE,
                         include_audio=True, display_name=None):
-    _, _, file_id, original_message = pending
+    _, _, file_id, original_message = pending[:4]
+    file_size = pending[4] if len(pending) > 4 else None
     async with encoding_semaphore:
         stage = "download"
         try:
             if status_message:
                 try:
-                    await status_message.edit_text("Downloading the original video...")
+                    await status_message.edit_text(
+                        _status_text("downloading", file_size, False),
+                        parse_mode=ParseMode.HTML)
                 except TelegramError:
                     logger.warning("Could not update queued video status.")
             await context.bot.send_chat_action(chat_id=original_message.chat_id,
@@ -760,11 +763,10 @@ async def process_video(pending, profile, status_message,
                 if input_path.stat().st_size > MAX_INPUT_BYTES:
                     raise EncodingError("The downloaded file is larger than 20 MB.")
                 stage = "encode"
-                status_text = (f"Encoding... {display_name}" if display_name
-                               else f"Encoding... Compression Level: {6 - profile.profile_id}")
+                status_text = "🗜 Encoding..." + _status_suffix(file_size, False)
                 if status_message:
                     try:
-                        await status_message.edit_text(status_text)
+                        await status_message.edit_text(status_text, parse_mode=ParseMode.HTML)
                     except TelegramError:
                         logger.warning("Could not update encoding status.")
                 source_info, output_info, _ = await encode_profile(
@@ -778,7 +780,9 @@ async def process_video(pending, profile, status_message,
                 stage = "upload"
                 if status_message:
                     try:
-                        await status_message.edit_text("Encoding complete. Uploading the result...")
+                        await status_message.edit_text(
+                            _status_text("uploading", file_size, False),
+                            parse_mode=ParseMode.HTML)
                     except TelegramError:
                         logger.warning("Could not update upload status.")
                 caption = _caption(profile, source_info, output_info, display_name)
@@ -811,9 +815,16 @@ async def process_video(pending, profile, status_message,
             if status_message:
                 try:
                     await status_message.edit_text(
-                        f"Processing failed [{code}]:\n{DIAGNOSTICS.get(code, DIAGNOSTICS['INTERNAL'])}")
+                        f"❌ Processing failed [{code}]:\n{DIAGNOSTICS.get(code, DIAGNOSTICS['INTERNAL'])}")
                 except TelegramError:
                     pass
+        except asyncio.CancelledError:
+            if status_message:
+                try:
+                    await status_message.edit_text("❌ Processing cancelled.")
+                except TelegramError:
+                    pass
+            raise
 
 async def post_init(application: Application):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
