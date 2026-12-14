@@ -9,26 +9,32 @@ from profiles import DEFAULT_PROFILE_ID, PROFILE_1, PROFILE_2, PROFILE_3, PROFIL
 
 class ProfileConfigurationTests(unittest.TestCase):
     def test_default_and_pass_modes(self):
-        self.assertEqual(DEFAULT_PROFILE_ID, 1)
-        self.assertFalse(PROFILE_1.use_two_pass)
-        self.assertTrue(PROFILE_2.use_two_pass)
+        self.assertEqual(DEFAULT_PROFILE_ID, 2)
+        self.assertTrue(PROFILE_1.use_two_pass)
+        self.assertFalse(PROFILE_2.use_two_pass)
 
     def test_all_five_profiles_are_registered(self):
         self.assertEqual(set(PROFILES), {1, 2, 3, 4, 5})
 
-    def test_first_two_profiles_only_differ_by_pass_mode(self):
-        self.assertEqual(PROFILE_1.max_dimension, PROFILE_2.max_dimension)
-        self.assertEqual(PROFILE_1.audio_bitrate_kbps, PROFILE_2.audio_bitrate_kbps)
-        self.assertEqual(PROFILE_1.target_kib_per_30_seconds, PROFILE_2.target_kib_per_30_seconds)
-        self.assertNotEqual(PROFILE_1.use_two_pass, PROFILE_2.use_two_pass)
+    def test_levels_four_and_five_configuration(self):
+        self.assertEqual(PROFILE_2.name, "Level 4")
+        self.assertEqual(PROFILE_2.max_dimension, 640)
+        self.assertEqual(PROFILE_2.audio_bitrate_kbps, 20)
+        self.assertEqual(PROFILE_2.target_kib_per_30_seconds, 800)
+        self.assertFalse(PROFILE_2.use_two_pass)
+        self.assertEqual(PROFILE_1.name, "Level 5")
+        self.assertEqual(PROFILE_1.max_dimension, 426)
+        self.assertEqual(PROFILE_1.audio_bitrate_kbps, 20)
+        self.assertEqual(PROFILE_1.target_kib_per_30_seconds, 560)
+        self.assertTrue(PROFILE_1.use_two_pass)
 
     def test_profile_tiers(self):
         self.assertEqual([PROFILE_1.max_dimension, PROFILE_3.max_dimension,
                           PROFILE_4.max_dimension, PROFILE_5.max_dimension],
-                         [640, 854, 854, 960])
-        self.assertLess(PROFILE_3.target_kib_per_30_seconds, PROFILE_4.target_kib_per_30_seconds)
-        self.assertLess(PROFILE_4.target_kib_per_30_seconds, PROFILE_5.target_kib_per_30_seconds)
-        self.assertEqual([p.audio_bitrate_kbps for p in PROFILES.values()], [20, 20, 20, 40, 40])
+                         [426, 854, 854, 640])
+        self.assertLess(PROFILE_1.target_kib_per_30_seconds, PROFILE_2.target_kib_per_30_seconds)
+        self.assertEqual(PROFILE_1.target_kib_per_30_seconds, int(PROFILE_2.target_kib_per_30_seconds * 0.7))
+        self.assertEqual([p.audio_bitrate_kbps for p in PROFILES.values()], [20, 20, 20, 40, 20])
 
 
 class BitratePlanningTests(unittest.TestCase):
