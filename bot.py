@@ -928,10 +928,40 @@ async def post_init(application: Application):
         admin_user_ids=admin_ids)
     application.bot_data["store"] = USER_STORE
     application.bot_data["video_queue"] = asyncio.Queue()
+    application.bot_data["active_job"] = None
+    application.bot_data["active_task"] = None
     application.bot_data["video_intake"] = []
     application.bot_data["video_intake_lock"] = asyncio.Lock()
     application.bot_data["video_intake_task"] = None
     application.bot_data["video_intake_generation"] = 0
+
+    # Recover all unfinished jobs after a process restart. A job interrupted
+    # during encoding is restarted from the original Telegram file.
+    for row in USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing")):
+        token = row["token"]
+        profile_id = row["selected_profile_id"] or USER_STORE.get_default_profile(row["chat_id"])
+        if profile_id not in PROFILES:
+            profile_id = DEFAULT_PROFILE_ID
+        if row["state"] in {"processing", "waiting_selection"}:
+            USER_STORE.update_video_job(
+                token, state="queued", selected_profile_id=profile_id,
+                include_audio=bool(row["include_audio"]),
+                display_name=row["display_name"] or f"Compression Level: {6 - profile_id}")
+        selection = asyncio.get_running_loop().create_future()
+        selection.set_result((
+            profile_id, bool(row["include_audio"]),
+            row["display_name"] or f"Compression Level: {6 - profile_id}"))
+        original = StoredTelegramMessage(
+            application.bot, row["chat_id"], row["original_message_id"])
+        status = (StoredStatusMessage(application.bot, row["chat_id"], row["status_message_id"])
+                  if row["status_message_id"] else None)
+        job = VideoJob(
+            token=token, chat_id=row["chat_id"], user_id=row["user_id"],
+            file_id=row["file_id"], original_message=original,
+            status_message=status, selection=selection,
+            default_profile_id=profile_id, file_size=row["file_size"])
+        application.bot_data["video_queue"].put_nowait(job)
+
     application.create_task(video_queue_worker(application))
     if not admin_ids:
         logger.error("No administrator ID configured; user management is disabled.")
@@ -939,14 +969,14 @@ async def post_init(application: Application):
         logger.warning("ALLOWED_USER_IDS is empty; existing database users remain available.")
     public_commands = [
         BotCommand("start", "Start AnyVid"),
-        BotCommand("default_compression", "Default Compression"),
+        BotCommand("options", "AnyVid options"),
         BotCommand("monthly", "Monthly Usage"),
+        BotCommand("cancel", "Cancel current video"),
+        BotCommand("cancel_remainings", "Cancel queued videos"),
+        BotCommand("cancel_all", "Cancel all video jobs"),
     ]
     await application.bot.set_my_commands(public_commands)
-    admin_commands = public_commands + [
-        BotCommand("manage_users", "Manage Users"),
-        BotCommand("cancel", "Cancel current action"),
-    ]
+    admin_commands = public_commands
     for admin_id in ADMIN_USER_IDS:
         await application.bot.set_my_commands(
             admin_commands, scope=BotCommandScopeChat(chat_id=admin_id))
@@ -957,10 +987,15 @@ def main():
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing. Set it in your environment variables.")
     application = (Application.builder().token(BOT_TOKEN).post_init(post_init).build())
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("options", options_menu))
+    application.add_handler(CommandHandler("help", help_menu))
+    application.add_handler(CommandHandler("custum_level", custom_level_placeholder))
     application.add_handler(CommandHandler("default_compression", show_default_compression))
     application.add_handler(CommandHandler("monthly", monthly_usage))
     application.add_handler(CommandHandler("manage_users", manage_users))
-    application.add_handler(CommandHandler("cancel", cancel_user_action))
+    application.add_handler(CommandHandler("cancel", cancel_current))
+    application.add_handler(CommandHandler("cancel_remainings", cancel_remainings))
+    application.add_handler(CommandHandler("cancel_all", cancel_all))
     application.add_handler(CallbackQueryHandler(handle_callback))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_admin_text))
     application.add_handler(MessageHandler(filters.VIDEO | filters.Document.VIDEO, receive_video))
