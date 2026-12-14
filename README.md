@@ -84,4 +84,4 @@ GitHub Actions runs tests and Python syntax checks on pushes and pull requests.
 
 ## Persistent storage on Railway
 
-The user list and chat preferences are stored in `/app/data/settings.sqlite3` by default. Railway deployments without a mounted persistent volume may lose this database on redeploy. To retain the managed user list across redeployments, attach a persistent volume mounted at `/app/data` (check the current Railway plan and volume pricing before enabling one).
+The user list, chat preferences, and pending video queue are stored in `/app/data/settings.sqlite3` by default. The queue is recovered after a process restart, and interrupted jobs restart from the original Telegram file. Railway deployments without a mounted persistent volume may lose this database on redeploy or instance replacement. For durability across deployments, a Railway volume mounted at `/app/data` is required; check current plan and volume pricing before enabling one.
