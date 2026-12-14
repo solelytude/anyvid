@@ -111,7 +111,7 @@ async def _deny_access(update):
 def profile_keyboard():
     return InlineKeyboardMarkup([[
         InlineKeyboardButton(f"Level {6 - profile_id}", callback_data=f"default:{profile_id}")
-        for profile_id in sorted(PROFILES)
+        for profile_id in sorted(PROFILES, reverse=True)
     ]])
 
 def video_keyboard(token):
