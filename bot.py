@@ -434,12 +434,12 @@ class StoredStatusMessage:
         return await self.bot.delete_message(chat_id=self.chat_id, message_id=self.message_id)
 
 
-def _status_suffix(file_size, multiple=False):
-    size = f"<b>{_mb(file_size) if file_size else 'Unknown'}</b>"
+def _status_suffix(file_size=None, multiple=False, include_size=False):
+    size = f"\n\n<b>{_mb(file_size) if file_size else 'Unknown'}</b>" if include_size else ""
     commands = "/cancel"
     if multiple:
         commands += "   /cancel_remainings   /cancel_all"
-    return f"\n\n{size}\n\n{commands}"
+    return size + "\n\n" + commands
 
 
 def _status_text(stage, file_size, multiple=False):
@@ -449,7 +449,7 @@ def _status_text(stage, file_size, multiple=False):
         "encoding": "🗜 Encoding...",
         "uploading": "📤 Encoding complete. Uploading the result...",
     }
-    return icons[stage] + _status_suffix(file_size, multiple)
+    return icons[stage] + _status_suffix(file_size, multiple, stage in {"waiting", "downloading"})
 
 
 def _has_multiple_jobs(application, job):
@@ -715,7 +715,9 @@ async def cancel_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
     task = context.application.bot_data.get("active_task")
     if active and active.chat_id == update.effective_chat.id and active.user_id == update.effective_user.id and task and not task.done():
         task.cancel()
-    pending_videos.clear()
+    for token, job in list(pending_videos.items()):
+        if job.chat_id == update.effective_chat.id and job.user_id == update.effective_user.id:
+            pending_videos.pop(token, None)
     await update.effective_message.reply_text(f"❌ Cancelled {count} queued/active video job(s).")
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -783,7 +785,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                            include_audio=include_audio, display_name=display_name)
     pending_videos.pop(token, None)
     await query.edit_message_text(
-        f"Preparing {display_name}... Waiting in queue.")
+        _status_text("waiting", job.file_size, _has_multiple_jobs(context.application, job)),
+        parse_mode=ParseMode.HTML)
     await query.edit_message_reply_markup(reply_markup=None)
 
 def _classify_processing_error(exc, stage):
@@ -826,7 +829,7 @@ async def process_video(pending, profile, status_message,
             if status_message:
                 try:
                     await status_message.edit_text(
-                        _status_text("downloading", file_size, False),
+                        _status_text("downloading", file_size, len(USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))) > 1),
                         parse_mode=ParseMode.HTML)
                 except TelegramError:
                     logger.warning("Could not update queued video status.")
@@ -841,7 +844,8 @@ async def process_video(pending, profile, status_message,
                 if input_path.stat().st_size > MAX_INPUT_BYTES:
                     raise EncodingError("The downloaded file is larger than 20 MB.")
                 stage = "encode"
-                status_text = "🗜 Encoding..." + _status_suffix(file_size, False)
+                multiple = len(USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))) > 1
+                status_text = "🗜 Encoding..." + _status_suffix(multiple=multiple)
                 if status_message:
                     try:
                         await status_message.edit_text(status_text, parse_mode=ParseMode.HTML)
@@ -859,7 +863,7 @@ async def process_video(pending, profile, status_message,
                 if status_message:
                     try:
                         await status_message.edit_text(
-                            _status_text("uploading", file_size, False),
+                            _status_text("uploading", file_size, len(USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))) > 1),
                             parse_mode=ParseMode.HTML)
                     except TelegramError:
                         logger.warning("Could not update upload status.")
