@@ -382,7 +382,8 @@ async def _expire_video_menu(job, application):
         if job.status_message:
             try:
                 await job.status_message.edit_text(
-                    "Default compression selected. Waiting in queue...")
+                    "Default compression selected. Waiting in queue...",
+                    reply_markup=None)
             except TelegramError:
                 logger.warning("Could not update the expired compression menu.")
     except asyncio.CancelledError:
@@ -586,7 +587,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         display_name = f"Compression Level: {6 - profile_id}"
     job.selection.set_result((profile_id, include_audio, display_name))
     pending_videos.pop(token, None)
-    await query.edit_message_text(f"Preparing {display_name}... Waiting in queue.")
+    await query.edit_message_text(
+        f"Preparing {display_name}... Waiting in queue.", reply_markup=None)
 
 def _classify_processing_error(exc, stage):
     if isinstance(exc, FileNotFoundError):
