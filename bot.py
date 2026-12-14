@@ -431,7 +431,7 @@ async def _flush_video_intake(application, generation):
                     name_text = Path(file_name).name if file_name else "Received video"
                     status = await _safe_reply(
                         message,
-                        f"{name_text}\\nSize: {size_text}\\n\\nChoose the compression level:",
+                        f"{name_text}\nSize: {size_text}\n\nChoose the compression level:",
                         reply_markup=video_keyboard(entry["token"]))
                     selection = asyncio.get_running_loop().create_future()
 
