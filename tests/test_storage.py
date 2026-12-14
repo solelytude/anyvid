@@ -19,6 +19,10 @@ class UserAccessStoreTests(unittest.TestCase):
         self.store.close()
         self.temp.cleanup()
 
+
+    def test_new_chat_defaults_to_level_four_profile(self):
+        self.assertEqual(self.store.get_default_profile(999), 2)
+
     def test_initial_allowlist_is_imported(self):
         self.assertEqual(self.store.list_users(), [200, 300, 1159022476])
         self.assertTrue(self.store.is_allowed(1159022476))
