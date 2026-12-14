@@ -600,7 +600,7 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     file_id, file_size, file_name = video_data
     if file_size and file_size > MAX_INPUT_BYTES:
-        await message.reply_text(DIAGNOSTICS["INPUT_TOO_LARGE"])
+        await message.reply_text("❌ " + DIAGNOSTICS["INPUT_TOO_LARGE"])
         return
     application = context.application
     token = uuid.uuid4().hex[:12]
@@ -643,6 +643,12 @@ async def video_queue_worker(application):
             profile_id, include_audio, display_name = await job.selection
             row = store.get_video_job(job.token)
             if not row or row["state"] == "cancelled":
+                if job.status_message:
+                    try:
+                        await job.status_message.edit_text("❌ Processing cancelled.")
+                    except TelegramError:
+                        pass
+                store.delete_video_job(job.token)
                 continue
             profile = PROFILES.get(profile_id, PROFILES[DEFAULT_PROFILE_ID])
             pending_videos.pop(job.token, None)
@@ -689,7 +695,7 @@ async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
             task.cancel()
         await update.effective_message.reply_text("❌ Current processing cancelled.")
         return
-    rows = store.list_video_jobs(("queued", "waiting_selection"))
+    rows = store.list_video_jobs(("intake", "queued", "waiting_selection"))
     target = next((row for row in rows if row["chat_id"] == chat_id and row["user_id"] == user_id and (not token or row["token"] == token)), None)
     if not target:
         await update.effective_message.reply_text("There is no active or queued video to cancel.")
