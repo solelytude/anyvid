@@ -456,7 +456,7 @@ def _status_text(stage, file_size, multiple=False):
 
 def _has_multiple_jobs(application, job):
     try:
-        rows = USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))
+        rows = USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing"))
         return sum(1 for row in rows if row["chat_id"] == job.chat_id and row["user_id"] == job.user_id) > 1
     except Exception:
         return False
@@ -864,7 +864,7 @@ async def process_video(pending, profile, status_message,
             if status_message:
                 try:
                     await status_message.edit_text(
-                        _status_text("downloading", file_size, len(USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))) > 1),
+                        _status_text("downloading", file_size, len(USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing"))) > 1),
                         parse_mode=ParseMode.HTML)
                 except TelegramError:
                     logger.warning("Could not update queued video status.")
@@ -880,7 +880,8 @@ async def process_video(pending, profile, status_message,
                     raise EncodingError("The downloaded file is larger than 20 MB.")
                 stage = "encode"
                 multiple = len(USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))) > 1
-                status_text = "🗜 Encoding..." + _status_suffix(multiple=multiple)
+                level_label = display_name or f"Compression Level: {6 - profile.profile_id}"
+                status_text = "🗜 Encoding... " + level_label + _status_suffix(multiple=multiple)
                 if status_message:
                     try:
                         await status_message.edit_text(status_text, parse_mode=ParseMode.HTML)
