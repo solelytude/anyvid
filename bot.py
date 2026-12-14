@@ -5,6 +5,7 @@ import logging
 import os
 import tempfile
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -47,7 +48,23 @@ def _parse_allowed_user_ids(value):
 
 ALLOWED_USER_IDS = _parse_allowed_user_ids(os.getenv("ALLOWED_USER_IDS", ""))
 
-pending_videos: dict[str, tuple[int, int, str, object]] = {}
+@dataclass
+class VideoJob:
+    token: str
+    chat_id: int
+    user_id: int
+    file_id: str
+    original_message: object
+    status_message: object
+    selection: asyncio.Future
+    default_profile_id: int
+
+    @property
+    def pending(self):
+        return (self.chat_id, self.user_id, self.file_id, self.original_message)
+
+
+pending_videos: dict[str, VideoJob] = {}
 encoding_semaphore = asyncio.Semaphore(1)
 USER_STORE = None
 ADMIN_USER_IDS = frozenset()
@@ -336,6 +353,93 @@ def extract_video(message):
         return message.document.file_id, message.document.file_size, message.document.file_name
     return None
 
+def _group_intake_entries(entries):
+    groups = {}
+    for entry in entries:
+        media_group_id = entry.get("media_group_id")
+        key = (("album", entry["chat_id"], media_group_id)
+               if media_group_id else ("single", entry["token"]))
+        groups.setdefault(key, []).append(entry)
+    return list(groups.values())
+
+
+async def _safe_reply(message, text, reply_markup=None):
+    try:
+        return await message.reply_text(text, reply_markup=reply_markup)
+    except TelegramError:
+        logger.exception("Could not send video status message; processing will continue.")
+        return None
+
+
+async def _expire_video_menu(job, application):
+    try:
+        await asyncio.sleep(5)
+        if job.selection.done():
+            return
+        job.selection.set_result((job.default_profile_id, True,
+                                  f"Compression Level: {6 - job.default_profile_id}"))
+        pending_videos.pop(job.token, None)
+        if job.status_message:
+            try:
+                await job.status_message.edit_text(
+                    "Default compression selected. Waiting in queue...")
+            except TelegramError:
+                logger.warning("Could not update the expired compression menu.")
+    except asyncio.CancelledError:
+        raise
+
+
+async def _flush_video_intake(application):
+    try:
+        await asyncio.sleep(1.0)
+        entries = application.bot_data["video_intake"]
+        lock = application.bot_data["video_intake_lock"]
+        async with lock:
+            batch = list(entries)
+            entries.clear()
+            application.bot_data["video_intake_task"] = None
+        for group in _group_intake_entries(batch):
+            is_album_batch = bool(group[0].get("media_group_id")) and len(group) > 1
+            for entry in group:
+                message = entry["message"]
+                store = application.bot_data["store"]
+                default_profile = store.get_default_profile(entry["chat_id"])
+                if default_profile not in PROFILES:
+                    default_profile = DEFAULT_PROFILE_ID
+                if is_album_batch:
+                    status = await _safe_reply(
+                        message, "Queued with default compression. Waiting for processing...")
+                    selection = asyncio.get_running_loop().create_future()
+                    selection.set_result((
+                        default_profile, True,
+                        f"Compression Level: {6 - default_profile}"))
+                else:
+                    file_size = entry["file_size"]
+                    size_text = _mb(file_size) if file_size else "Unknown"
+                    file_name = entry["file_name"]
+                    name_text = Path(file_name).name if file_name else "Received video"
+                    token = entry["token"]
+                    status = await _safe_reply(
+                        message,
+                        f"{name_text}\nSize: {size_text}\n\nChoose the compression level:",
+                        reply_markup=video_keyboard(token))
+                    selection = asyncio.get_running_loop().create_future()
+                job = VideoJob(
+                    token=entry["token"], chat_id=entry["chat_id"],
+                    user_id=entry["user_id"], file_id=entry["file_id"],
+                    original_message=message, status_message=status,
+                    selection=selection, default_profile_id=default_profile)
+                if not is_album_batch:
+                    pending_videos[job.token] = job
+                    application.create_task(_expire_video_menu(job, application))
+                application.bot_data["video_queue"].put_nowait(job)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("Video intake flush failed; retaining unprocessed entries.")
+        application.bot_data["video_intake_task"] = None
+
+
 async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
@@ -348,17 +452,47 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if file_size and file_size > MAX_INPUT_BYTES:
         await message.reply_text(DIAGNOSTICS["INPUT_TOO_LARGE"])
         return
+    application = context.application
     token = uuid.uuid4().hex[:12]
-    pending_videos[token] = (update.effective_chat.id, update.effective_user.id, file_id, message)
-    store = context.application.bot_data["store"]
-    default_profile = store.get_default_profile(update.effective_chat.id)
-    if default_profile not in PROFILES:
-        default_profile = DEFAULT_PROFILE_ID
-    size_text = _mb(file_size) if file_size else "Unknown"
-    name_text = Path(file_name).name if file_name else "Received video"
-    await message.reply_text(
-        f"{name_text}\nSize: {size_text}\n\nChoose the compression level:",
-        reply_markup=video_keyboard(token))
+    entry = {
+        "token": token, "chat_id": update.effective_chat.id,
+        "user_id": update.effective_user.id, "file_id": file_id,
+        "file_size": file_size, "file_name": file_name,
+        "message": message, "media_group_id": message.media_group_id,
+    }
+    lock = application.bot_data["video_intake_lock"]
+    async with lock:
+        application.bot_data["video_intake"].append(entry)
+        previous = application.bot_data.get("video_intake_task")
+        if previous and not previous.done():
+            previous.cancel()
+        application.bot_data["video_intake_task"] = application.create_task(
+            _flush_video_intake(application))
+
+
+async def video_queue_worker(application):
+    queue = application.bot_data["video_queue"]
+    while True:
+        job = await queue.get()
+        try:
+            profile_id, include_audio, display_name = await job.selection
+            profile = PROFILES.get(profile_id, PROFILES[DEFAULT_PROFILE_ID])
+            pending_videos.pop(job.token, None)
+            await process_video(
+                job.pending, profile, job.status_message, application,
+                include_audio=include_audio, display_name=display_name)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Unexpected error in video queue worker.")
+            if job.status_message:
+                try:
+                    await job.status_message.edit_text(
+                        DIAGNOSTICS["INTERNAL"])
+                except TelegramError:
+                    pass
+        finally:
+            queue.task_done()
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -399,9 +533,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action not in {"enc", "use", "gif"}:
         return
     token = parts[1]
-    pending = pending_videos.get(token)
-    if (not pending or pending[0] != chat_id
-            or pending[1] != update.effective_user.id):
+    job = pending_videos.get(token)
+    if (not job or job.chat_id != chat_id
+            or job.user_id != update.effective_user.id or job.selection.done()):
         await query.edit_message_text("This request has expired. Please send the video again.")
         return
     include_audio = action != "gif"
@@ -420,11 +554,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if profile_id not in PROFILES:
         profile_id = DEFAULT_PROFILE_ID
         display_name = f"Compression Level: {6 - profile_id}"
-    profile = PROFILES[profile_id]
+    job.selection.set_result((profile_id, include_audio, display_name))
     pending_videos.pop(token, None)
-    await query.edit_message_text(f"Preparing {display_name}...")
-    await process_video(pending, profile, query.message, context,
-                        include_audio=include_audio, display_name=display_name)
+    await query.edit_message_text(f"Preparing {display_name}... Waiting in queue.")
 
 def _classify_processing_error(exc, stage):
     if isinstance(exc, FileNotFoundError):
@@ -462,8 +594,12 @@ async def process_video(pending, profile, status_message,
     async with encoding_semaphore:
         stage = "download"
         try:
-            await status_message.edit_text("Downloading the original video...")
-            await context.bot.send_chat_action(chat_id=status_message.chat_id,
+            if status_message:
+                try:
+                    await status_message.edit_text("Downloading the original video...")
+                except TelegramError:
+                    logger.warning("Could not update queued video status.")
+            await context.bot.send_chat_action(chat_id=original_message.chat_id,
                                                 action=ChatAction.TYPING)
             with tempfile.TemporaryDirectory(prefix="anyvid_") as temporary_dir:
                 work_dir = Path(temporary_dir)
@@ -476,7 +612,11 @@ async def process_video(pending, profile, status_message,
                 stage = "encode"
                 status_text = (f"Encoding... {display_name}" if display_name
                                else f"Encoding... Compression Level: {6 - profile.profile_id}")
-                await status_message.edit_text(status_text)
+                if status_message:
+                    try:
+                        await status_message.edit_text(status_text)
+                    except TelegramError:
+                        logger.warning("Could not update encoding status.")
                 source_info, output_info, _ = await encode_profile(
                     str(input_path), str(output_path),
                     ffmpeg_path=FFMPEG_PATH, ffprobe_path=FFPROBE_PATH,
@@ -486,7 +626,11 @@ async def process_video(pending, profile, status_message,
                     audio_bitrate_kbps=profile.audio_bitrate_kbps,
                     include_audio=include_audio)
                 stage = "upload"
-                await status_message.edit_text("Encoding complete. Uploading the result...")
+                if status_message:
+                    try:
+                        await status_message.edit_text("Encoding complete. Uploading the result...")
+                    except TelegramError:
+                        logger.warning("Could not update upload status.")
                 caption = _caption(profile, source_info, output_info, display_name)
                 filename = f"anyvid_{display_name or profile.name}.mp4".replace(" ", "_")
                 try:
@@ -506,18 +650,20 @@ async def process_video(pending, profile, status_message,
                             caption=caption, parse_mode=ParseMode.HTML,
                             reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             read_timeout=300, write_timeout=300, connect_timeout=60)
-            try:
-                await status_message.delete()
-            except TelegramError:
-                logger.warning("Could not remove the completed status message.")
+            if status_message:
+                try:
+                    await status_message.delete()
+                except TelegramError:
+                    logger.warning("Could not remove the completed status message.")
         except Exception as exc:
             code = _classify_processing_error(exc, stage)
             logger.error("Video processing failed [%s]: %s", code, _safe_error_text(exc))
-            try:
-                await status_message.edit_text(
-                    f"Processing failed [{code}]:\n{DIAGNOSTICS.get(code, DIAGNOSTICS['INTERNAL'])}")
-            except TelegramError:
-                pass
+            if status_message:
+                try:
+                    await status_message.edit_text(
+                        f"Processing failed [{code}]:\n{DIAGNOSTICS.get(code, DIAGNOSTICS['INTERNAL'])}")
+                except TelegramError:
+                    pass
 
 async def post_init(application: Application):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -538,6 +684,11 @@ async def post_init(application: Application):
         str(DATABASE_PATH), initial_user_ids=ALLOWED_USER_IDS,
         admin_user_ids=admin_ids)
     application.bot_data["store"] = USER_STORE
+    application.bot_data["video_queue"] = asyncio.Queue()
+    application.bot_data["video_intake"] = []
+    application.bot_data["video_intake_lock"] = asyncio.Lock()
+    application.bot_data["video_intake_task"] = None
+    application.create_task(video_queue_worker(application))
     if not admin_ids:
         logger.error("No administrator ID configured; user management is disabled.")
     if not ALLOWED_USER_IDS:
