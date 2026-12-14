@@ -553,12 +553,8 @@ async def _flush_video_intake(application, generation):
                 if not is_album_batch:
                     pending_videos[job.token] = job
                 deadline = time.time() + 5 if not is_album_batch else None
-                application.bot_data["store"].add_video_job(
-                    token=job.token, chat_id=job.chat_id, user_id=job.user_id,
-                    file_id=job.file_id, file_size=entry["file_size"],
-                    file_name=entry["file_name"],
-                    original_message_id=message.message_id,
-                    media_group_id=entry["media_group_id"],
+                application.bot_data["store"].update_video_job(
+                    job.token,
                     status_message_id=status.message_id if status else None,
                     state="waiting_selection" if not is_album_batch else "queued",
                     selected_profile_id=default_profile if is_album_batch else None,
@@ -615,6 +611,11 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "message": message, "media_group_id": message.media_group_id,
     }
     lock = application.bot_data["video_intake_lock"]
+    application.bot_data["store"].add_video_job(
+        token=token, chat_id=entry["chat_id"], user_id=entry["user_id"],
+        file_id=file_id, file_size=file_size, file_name=file_name,
+        original_message_id=message.message_id,
+        media_group_id=message.media_group_id, state="intake")
     async with lock:
         application.bot_data["video_intake"].append(entry)
         application.bot_data["video_intake_generation"] += 1
@@ -961,12 +962,12 @@ async def post_init(application: Application):
 
     # Recover all unfinished jobs after a process restart. A job interrupted
     # during encoding is restarted from the original Telegram file.
-    for row in USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing")):
+    for row in USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing")):
         token = row["token"]
         profile_id = row["selected_profile_id"] or USER_STORE.get_default_profile(row["chat_id"])
         if profile_id not in PROFILES:
             profile_id = DEFAULT_PROFILE_ID
-        if row["state"] in {"processing", "waiting_selection"}:
+        if row["state"] in {"intake", "processing", "waiting_selection"}:
             USER_STORE.update_video_job(
                 token, state="queued", selected_profile_id=profile_id,
                 include_audio=bool(row["include_audio"]),
