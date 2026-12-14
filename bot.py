@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -58,6 +59,7 @@ class VideoJob:
     status_message: object
     selection: asyncio.Future
     default_profile_id: int
+    file_size: int | None = None
 
     @property
     def pending(self):
@@ -137,9 +139,9 @@ def _audio_description(info):
     return f"{(info.audio_codec or 'Unknown').upper()} {_bitrate(info.audio_bitrate_bps)}"
 
 def _caption(profile, source, output, display_name=None):
-    method = "Two-pass" if profile.use_two_pass else "Single-pass"
+    method = " (2-pass)" if profile.use_two_pass else ""
     lines = [
-        f"{display_name or profile.name} ({method})",
+        f"{display_name or profile.name}{method}",
         f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
         f"Video bitrate: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
         f"Audio: {_audio_description(source)} → {_audio_description(output)}",
@@ -154,8 +156,45 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "Welcome to AnyVid!\n\n"
         "Send or forward a video smaller than 20 MB to get started. "
-        "Choose an encoding level, or set your default with /default_compression.\n\n"
-        "Use /monthly to view Railway resource usage and the billing-cycle reset date.")
+        "Use /options to view bot commands and /monthly for Railway resource usage.")
+
+
+async def options_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    lines = [
+        "/manage_users — Manage the authorized users (administrator only)",
+        "/default_compression — Set the default compression level for encoding videos",
+        "/custum_level — Define a custom compression level for encoding videos",
+        "/help — View possible errors and their causes",
+    ]
+    await update.effective_message.reply_text("AnyVid Options\n\n" + "\n".join(lines))
+
+
+async def help_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    lines = ["Possible processing errors and causes:"]
+    for code, description in DIAGNOSTICS.items():
+        lines.append(f"{code}: {description}")
+    lines.extend([
+        "RAILWAY_AUTH_FAILED: Railway rejected the API token or its access scope.",
+        "RAILWAY_WORKSPACE_INVALID: The configured workspace name is incorrect or inaccessible.",
+        "RAILWAY_QUERY_FAILED: Railway CLI could not retrieve usage information.",
+        "RAILWAY_TIMEOUT: Railway did not respond within the allowed time.",
+        "RAILWAY_BAD_RESPONSE: Railway returned data in an unexpected format.",
+    ])
+    await update.effective_message.reply_text("\n".join(lines))
+
+
+async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    await update.effective_message.reply_text("Custom compression levels are not available yet.")
+
 
 async def show_default_compression(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
@@ -363,9 +402,67 @@ def _group_intake_entries(entries):
     return list(groups.values())
 
 
-async def _safe_reply(message, text, reply_markup=None):
+
+class StoredTelegramMessage:
+    def __init__(self, bot, chat_id, message_id):
+        self.bot = bot
+        self.chat_id = int(chat_id)
+        self.message_id = int(message_id)
+
+    async def reply_video(self, **kwargs):
+        return await self.bot.send_video(chat_id=self.chat_id, **kwargs)
+
+    async def reply_document(self, **kwargs):
+        return await self.bot.send_document(chat_id=self.chat_id, **kwargs)
+
+
+class StoredStatusMessage:
+    def __init__(self, bot, chat_id, message_id):
+        self.bot = bot
+        self.chat_id = int(chat_id)
+        self.message_id = int(message_id)
+
+    async def edit_text(self, text, **kwargs):
+        return await self.bot.edit_message_text(
+            chat_id=self.chat_id, message_id=self.message_id, text=text, **kwargs)
+
+    async def edit_reply_markup(self, reply_markup=None):
+        return await self.bot.edit_message_reply_markup(
+            chat_id=self.chat_id, message_id=self.message_id, reply_markup=reply_markup)
+
+    async def delete(self):
+        return await self.bot.delete_message(chat_id=self.chat_id, message_id=self.message_id)
+
+
+def _status_suffix(file_size, multiple=False):
+    size = f"<b>{_mb(file_size) if file_size else 'Unknown'}</b>"
+    commands = "/cancel"
+    if multiple:
+        commands += "   /cancel_remainings   /cancel_all"
+    return f"\n\n{size}\n\n{commands}"
+
+
+def _status_text(stage, file_size, multiple=False):
+    icons = {
+        "waiting": "⌛️ Waiting in queue...",
+        "downloading": "📥 Downloading the original video...",
+        "encoding": "🗜 Encoding...",
+        "uploading": "📤 Encoding complete. Uploading the result...",
+    }
+    return icons[stage] + _status_suffix(file_size, multiple)
+
+
+def _has_multiple_jobs(application, job):
     try:
-        return await message.reply_text(text, reply_markup=reply_markup)
+        rows = USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))
+        return sum(1 for row in rows if row["chat_id"] == job.chat_id and row["user_id"] == job.user_id) > 1
+    except Exception:
+        return False
+
+
+async def _safe_reply(message, text, reply_markup=None, parse_mode=None):
+    try:
+        return await message.reply_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
     except TelegramError:
         logger.exception("Could not send video status message; processing will continue.")
         return None
