@@ -390,28 +390,33 @@ async def _expire_video_menu(job, application):
 
 
 async def _flush_video_intake(application, generation):
-    try:
-        await asyncio.sleep(1.0)
-        entries = application.bot_data["video_intake"]
-        lock = application.bot_data["video_intake_lock"]
-        async with lock:
-            if generation != application.bot_data["video_intake_generation"]:
-                return
-            batch = list(entries)
-            entries.clear()
-            application.bot_data["video_intake_task"] = None
-        for group in _group_intake_entries(batch):
-            is_album_batch = bool(group[0].get("media_group_id")) and len(group) > 1
-            for entry in group:
-                message = entry["message"]
+    await asyncio.sleep(1.0)
+    lock = application.bot_data["video_intake_lock"]
+    async with lock:
+        if generation != application.bot_data["video_intake_generation"]:
+            return
+        batch = list(application.bot_data["video_intake"])
+        application.bot_data["video_intake"].clear()
+        application.bot_data["video_intake_task"] = None
+
+    for group in _group_intake_entries(batch):
+        is_album_batch = bool(group[0].get("media_group_id")) and len(group) > 1
+        for entry in group:
+            default_profile = DEFAULT_PROFILE_ID
+            status = None
+            selection = None
+            job = None
+            queued = False
+            try:
                 try:
                     default_profile = application.bot_data["store"].get_default_profile(
                         entry["chat_id"])
                 except Exception:
                     logger.exception("Could not read the default profile; using the built-in default.")
-                    default_profile = DEFAULT_PROFILE_ID
                 if default_profile not in PROFILES:
                     default_profile = DEFAULT_PROFILE_ID
+
+                message = entry["message"]
                 if is_album_batch:
                     status = await _safe_reply(
                         message, "Queued with default compression. Waiting for processing...")
@@ -424,12 +429,12 @@ async def _flush_video_intake(application, generation):
                     size_text = _mb(file_size) if file_size else "Unknown"
                     file_name = entry["file_name"]
                     name_text = Path(file_name).name if file_name else "Received video"
-                    token = entry["token"]
                     status = await _safe_reply(
                         message,
-                        f"{name_text}\nSize: {size_text}\n\nChoose the compression level:",
-                        reply_markup=video_keyboard(token))
+                        f"{name_text}\\nSize: {size_text}\\n\\nChoose the compression level:",
+                        reply_markup=video_keyboard(entry["token"]))
                     selection = asyncio.get_running_loop().create_future()
+
                 job = VideoJob(
                     token=entry["token"], chat_id=entry["chat_id"],
                     user_id=entry["user_id"], file_id=entry["file_id"],
@@ -437,22 +442,33 @@ async def _flush_video_intake(application, generation):
                     selection=selection, default_profile_id=default_profile)
                 if not is_album_batch:
                     pending_videos[job.token] = job
-                    application.create_task(_expire_video_menu(job, application))
                 application.bot_data["video_queue"].put_nowait(job)
-                application.bot_data["video_intake_enqueued_tokens"].add(job.token)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logger.exception("Video intake flush failed; retrying queued intake entries.")
-        application.bot_data["video_intake_task"] = None
-        async with application.bot_data["video_intake_lock"]:
-            application.bot_data["video_intake_generation"] += 1
-            application.bot_data["video_intake"].extend(
-                entry for entry in batch if entry.get("token") not in
-                application.bot_data["video_intake_enqueued_tokens"])
-            generation = application.bot_data["video_intake_generation"]
-            application.bot_data["video_intake_task"] = application.create_task(
-                _flush_video_intake(application, generation))
+                queued = True
+
+                if not is_album_batch:
+                    try:
+                        application.create_task(_expire_video_menu(job, application))
+                    except Exception:
+                        logger.exception("Could not start the menu timeout; selecting the default profile.")
+                        if not job.selection.done():
+                            job.selection.set_result((
+                                default_profile, True,
+                                f"Compression Level: {6 - default_profile}"))
+                        pending_videos.pop(job.token, None)
+            except Exception:
+                logger.exception("Could not prepare a video queue entry.")
+                if not queued:
+                    fallback_selection = asyncio.get_running_loop().create_future()
+                    fallback_selection.set_result((
+                        default_profile, True,
+                        f"Compression Level: {6 - default_profile}"))
+                    fallback_job = VideoJob(
+                        token=entry["token"], chat_id=entry["chat_id"],
+                        user_id=entry["user_id"], file_id=entry["file_id"],
+                        original_message=entry["message"], status_message=None,
+                        selection=fallback_selection,
+                        default_profile_id=default_profile)
+                    application.bot_data["video_queue"].put_nowait(fallback_job)
 
 
 async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -703,7 +719,6 @@ async def post_init(application: Application):
     application.bot_data["video_intake_lock"] = asyncio.Lock()
     application.bot_data["video_intake_task"] = None
     application.bot_data["video_intake_generation"] = 0
-    application.bot_data["video_intake_enqueued_tokens"] = set()
     application.create_task(video_queue_worker(application))
     if not admin_ids:
         logger.error("No administrator ID configured; user management is disabled.")
