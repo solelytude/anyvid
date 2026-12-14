@@ -12,7 +12,7 @@ class SettingsStore:
         self._connection.execute("""
             CREATE TABLE IF NOT EXISTS chat_settings (
                 chat_id INTEGER PRIMARY KEY,
-                default_profile_id INTEGER NOT NULL DEFAULT 1
+                default_profile_id INTEGER NOT NULL DEFAULT 2
             )
         """)
         self._connection.execute("""
@@ -83,7 +83,7 @@ class SettingsStore:
             "SELECT default_profile_id FROM chat_settings WHERE chat_id = ?",
             (chat_id,),
         ).fetchone()
-        return int(row[0]) if row else 1
+        return int(row[0]) if row else 2
 
     def set_default_profile(self, chat_id: int, profile_id: int) -> None:
         self._connection.execute("""
