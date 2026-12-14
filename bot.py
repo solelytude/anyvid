@@ -510,6 +510,10 @@ async def _flush_video_intake(application, generation):
     for group in _group_intake_entries(batch):
         is_album_batch = bool(group[0].get("media_group_id")) and len(group) > 1
         for entry in group:
+            persisted = application.bot_data["store"].get_video_job(entry["token"])
+            if not persisted or persisted["state"] == "cancelled":
+                application.bot_data["store"].delete_video_job(entry["token"])
+                continue
             default_profile = DEFAULT_PROFILE_ID
             status = None
             selection = None
@@ -988,8 +992,12 @@ async def post_init(application: Application):
                   if row["status_message_id"] else None)
         if status:
             try:
+                same_owner_pending = [
+                    item for item in USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))
+                    if item["chat_id"] == row["chat_id"] and item["user_id"] == row["user_id"]
+                ]
                 await status.edit_text(
-                    _status_text("waiting", row["file_size"], True),
+                    _status_text("waiting", row["file_size"], len(same_owner_pending) > 1),
                     parse_mode=ParseMode.HTML)
                 await status.edit_reply_markup(reply_markup=None)
             except TelegramError:
