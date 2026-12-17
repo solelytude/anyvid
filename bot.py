@@ -325,12 +325,26 @@ async def _show_user_list(query, store):
     await query.edit_message_text(body, reply_markup=_users_panel_keyboard())
 
 async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not _is_admin(update):
-        return
+    raw_value = (update.effective_message.text or "").strip()
     action = context.user_data.get("user_admin_action")
+    if action and _is_admin(update):
+        pass
+    elif _is_authorized(update):
+        # Telegram's forward comment is delivered as a separate text message
+        # immediately before the forwarded video. Only an exact level digit
+        # is treated as an encoding instruction.
+        level_comments = context.application.bot_data.setdefault("level_comments", {})
+        key = (update.effective_chat.id, update.effective_user.id)
+        profile_id = parse_level_comment(raw_value)
+        if profile_id:
+            level_comments[key] = (update.effective_message.message_id, profile_id)
+        else:
+            level_comments.pop(key, None)
+        return
+    else:
+        return
     if not action:
         return
-    raw_value = (update.effective_message.text or "").strip()
     if not raw_value.isdigit() or int(raw_value) <= 0:
         await update.effective_message.reply_text(
             "Please send a valid numeric Telegram user ID, or /cancel.")
@@ -384,6 +398,13 @@ async def monthly_usage(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if _is_admin(update) and detail:
             message += f"\n\nRailway detail: {detail[:350]}"
         await status.edit_text(message)
+
+def parse_level_comment(text):
+    value = (text or "").strip()
+    if value in {"1", "2", "3", "4", "5"}:
+        return 6 - int(value)
+    return None
+
 
 def extract_video(message):
     if message.video:
@@ -531,14 +552,16 @@ async def _flush_video_intake(application, generation):
                     default_profile = DEFAULT_PROFILE_ID
 
                 message = entry["message"]
-                if is_album_batch:
+                comment_profile_id = persisted.get("selected_profile_id")
+                auto_profile_id = comment_profile_id or (default_profile if is_album_batch else None)
+                if auto_profile_id:
                     status = await _safe_reply(
                         message, _status_text("waiting", entry["file_size"], True),
                         parse_mode=ParseMode.HTML)
                     selection = asyncio.get_running_loop().create_future()
                     selection.set_result((
-                        default_profile, True,
-                        f"Compression Level: {6 - default_profile}"))
+                        auto_profile_id, True,
+                        f"Compression Level: {6 - auto_profile_id}"))
                 else:
                     file_size = entry["file_size"]
                     size_text = _mb(file_size) if file_size else "Unknown"
@@ -556,21 +579,21 @@ async def _flush_video_intake(application, generation):
                     original_message=message, status_message=status,
                     selection=selection, default_profile_id=default_profile,
                     file_size=entry["file_size"])
-                if not is_album_batch:
+                if not auto_profile_id:
                     pending_videos[job.token] = job
-                deadline = time.time() + 7 if not is_album_batch else None
+                deadline = time.time() + 7 if not auto_profile_id else None
                 application.bot_data["store"].update_video_job(
                     job.token,
                     status_message_id=status.message_id if status else None,
-                    state="waiting_selection" if not is_album_batch else "queued",
-                    selected_profile_id=default_profile if is_album_batch else None,
+                    state="waiting_selection" if not auto_profile_id else "queued",
+                    selected_profile_id=auto_profile_id,
                     include_audio=True,
                     display_name=f"Compression Level: {6 - default_profile}" if is_album_batch else None,
                     menu_deadline=deadline)
                 application.bot_data["video_queue"].put_nowait(job)
                 queued = True
 
-                if not is_album_batch:
+                if not auto_profile_id:
                     try:
                         application.create_task(_expire_video_menu(job, application))
                     except Exception:
@@ -610,18 +633,26 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     application = context.application
     token = uuid.uuid4().hex[:12]
+    level_comments = application.bot_data.setdefault("level_comments", {})
+    comment_key = (update.effective_chat.id, update.effective_user.id)
+    previous_comment = level_comments.pop(comment_key, None)
+    comment_profile_id = None
+    if previous_comment and previous_comment[0] + 1 == message.message_id:
+        comment_profile_id = previous_comment[1]
     entry = {
         "token": token, "chat_id": update.effective_chat.id,
         "user_id": update.effective_user.id, "file_id": file_id,
         "file_size": file_size, "file_name": file_name,
         "message": message, "media_group_id": message.media_group_id,
+        "comment_profile_id": comment_profile_id,
     }
     lock = application.bot_data["video_intake_lock"]
     application.bot_data["store"].add_video_job(
         token=token, chat_id=entry["chat_id"], user_id=entry["user_id"],
         file_id=file_id, file_size=file_size, file_name=file_name,
         original_message_id=message.message_id,
-        media_group_id=message.media_group_id, state="intake")
+        media_group_id=message.media_group_id, state="intake",
+        selected_profile_id=comment_profile_id)
     async with lock:
         application.bot_data["video_intake"].append(entry)
         application.bot_data["video_intake_generation"] += 1
