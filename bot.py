@@ -72,15 +72,15 @@ USER_STORE = None
 ADMIN_USER_IDS = frozenset()
 
 DIAGNOSTICS = {
-    "INPUT_TOO_LARGE": "The input video exceeds the 20 MB limit. Send a smaller file.",
-    "TELEGRAM_DOWNLOAD": "Telegram could not provide the original video. Please send it again.",
-    "VIDEO_ANALYSIS": "The video metadata could not be read. The file may be damaged or unsupported.",
-    "ENCODER_MISSING": "The encoding tools are unavailable. Please contact the bot administrator.",
-    "ENCODE_TIMEOUT": "Encoding took too long and was stopped. Try a shorter or smaller video.",
-    "ENCODE_FAILED": "FFmpeg could not encode this video. Try another source file or profile.",
-    "OUTPUT_INVALID": "The encoded file failed validation or exceeded Telegram's delivery limit.",
-    "TELEGRAM_UPLOAD": "Telegram could not accept the encoded result. Please try again later.",
-    "INTERNAL": "An unexpected processing error occurred. Please contact the bot administrator.",
+    "INPUT_TOO_LARGE": "The source video is larger than AnyVid's 20 MB input limit. This usually happens when the original file is too large; compress it elsewhere or send a smaller version.",
+    "TELEGRAM_DOWNLOAD": "AnyVid could not download the original file from Telegram. The file may no longer be available, Telegram may be temporarily unreachable, or the file reference may have expired. Send the video again and retry.",
+    "VIDEO_ANALYSIS": "FFprobe could not read the video's duration, dimensions, or stream information. This can happen with a damaged, incomplete, unusual, or unsupported media file. Try exporting the video again or sending another copy.",
+    "ENCODER_MISSING": "The FFmpeg or FFprobe executable could not be started. This usually means the hosting image is missing an encoding package or its executable path is configured incorrectly. The administrator should check the deployment and environment configuration.",
+    "ENCODE_TIMEOUT": "The encoding process exceeded its allowed runtime and was stopped. Long videos, complex motion, high-resolution sources, or a busy host can cause this. Retry with a shorter video or a stronger-compression level.",
+    "ENCODE_FAILED": "FFmpeg returned an error while creating the compressed video. Common causes include damaged input data, an unsupported codec or stream, or an encoding process failure. Try another source file or a different compression level.",
+    "OUTPUT_INVALID": "The generated file did not pass validation or exceeded Telegram's output-size limit. This may happen when the source is unusual, the target bitrate cannot be met, or the resulting file is too large. Retry with a higher-compression level.",
+    "TELEGRAM_UPLOAD": "Telegram rejected or failed to receive the encoded result. A temporary network problem, Telegram service issue, or upload restriction may be responsible. The encoding may have succeeded; retry the upload by sending the source again.",
+    "INTERNAL": "An unexpected error occurred outside the known download, analysis, encoding, or upload cases. It may be caused by an unhandled input condition or a temporary application problem. If it repeats, the administrator should inspect the Railway deployment logs.",
 }
 
 class RailwayUsageError(RuntimeError):
@@ -176,17 +176,17 @@ async def help_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
         return
-    lines = ["Possible processing errors and causes:"]
+    sections = ["<b>Possible processing errors and causes</b>"]
     for code, description in DIAGNOSTICS.items():
-        lines.append(f"{code}: {description}")
-    lines.extend([
-        "RAILWAY_AUTH_FAILED: Railway rejected the API token or its access scope.",
-        "RAILWAY_WORKSPACE_INVALID: The configured workspace name is incorrect or inaccessible.",
-        "RAILWAY_QUERY_FAILED: Railway CLI could not retrieve usage information.",
-        "RAILWAY_TIMEOUT: Railway did not respond within the allowed time.",
-        "RAILWAY_BAD_RESPONSE: Railway returned data in an unexpected format.",
+        sections.append(f"<b>{code}</b>\n{description}")
+    sections.extend([
+        "<b>RAILWAY_AUTH_FAILED</b>\nRailway rejected the API token. The token may be invalid, expired, revoked, or missing workspace-level permission. Check that the service uses a valid RAILWAY_API_TOKEN and that the token can access the selected workspace.",
+        "<b>RAILWAY_WORKSPACE_INVALID</b>\nThe configured workspace could not be found or accessed. The workspace name may be misspelled, may have changed, or the API token may not have permission to view it. Check RAILWAY_WORKSPACE_NAME and the token's workspace scope.",
+        "<b>RAILWAY_QUERY_FAILED</b>\nThe Railway CLI returned an error while requesting usage information. This may be caused by a temporary Railway API issue, a CLI incompatibility, or insufficient access rights. Check the deployment logs for the sanitized CLI response.",
+        "<b>RAILWAY_TIMEOUT</b>\nRailway did not respond within the allowed time. A temporary network interruption or slow Railway API response may be responsible. Try /monthly again later.",
+        "<b>RAILWAY_BAD_RESPONSE</b>\nRailway responded, but the returned data did not contain the fields AnyVid needs. This may indicate an API response change or an incompatible CLI version. The administrator should check the CLI version and logs.",
     ])
-    await update.effective_message.reply_text("\n".join(lines))
+    await update.effective_message.reply_text("\n\n".join(sections), parse_mode=ParseMode.HTML)
 
 
 async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -472,7 +472,7 @@ async def _safe_reply(message, text, reply_markup=None, parse_mode=None):
 
 async def _expire_video_menu(job, application):
     try:
-        await asyncio.sleep(5)
+        await asyncio.sleep(7)
         if job.selection.done():
             return
         row = USER_STORE.get_video_job(job.token)
@@ -489,7 +489,9 @@ async def _expire_video_menu(job, application):
         if job.status_message:
             try:
                 await job.status_message.edit_text(
-                    "Default compression selected. Waiting in queue...")
+                    _status_text("waiting", job.file_size,
+                                 _has_multiple_jobs(application, job)),
+                    parse_mode=ParseMode.HTML)
                 await job.status_message.edit_reply_markup(reply_markup=None)
             except TelegramError:
                 logger.warning("Could not update the expired compression menu.")
@@ -544,7 +546,7 @@ async def _flush_video_intake(application, generation):
                     name_text = Path(file_name).name if file_name else "Received video"
                     status = await _safe_reply(
                         message,
-                        f"{name_text}\nSize: {size_text}\n\nChoose the compression level:",
+                        f"{name_text}\nSize: {size_text}\n\nChoose the compression level:\n\n/cancel",
                         reply_markup=video_keyboard(entry["token"]))
                     selection = asyncio.get_running_loop().create_future()
 
@@ -556,7 +558,7 @@ async def _flush_video_intake(application, generation):
                     file_size=entry["file_size"])
                 if not is_album_batch:
                     pending_videos[job.token] = job
-                deadline = time.time() + 5 if not is_album_batch else None
+                deadline = time.time() + 7 if not is_album_batch else None
                 application.bot_data["store"].update_video_job(
                     job.token,
                     status_message_id=status.message_id if status else None,
