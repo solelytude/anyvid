@@ -485,7 +485,9 @@ def _has_multiple_jobs(application, job):
 
 async def _safe_reply(message, text, reply_markup=None, parse_mode=None):
     try:
-        return await message.reply_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
+        return await message.reply_text(
+            text, reply_markup=reply_markup, parse_mode=parse_mode,
+            reply_parameters=ReplyParameters(message_id=message.message_id))
     except TelegramError:
         logger.exception("Could not send video status message; processing will continue.")
         return None
