@@ -185,6 +185,10 @@ async def help_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "<b>RAILWAY_QUERY_FAILED</b>\nThe Railway CLI returned an error while requesting usage information. This may be caused by a temporary Railway API issue, a CLI incompatibility, or insufficient access rights. Check the deployment logs for the sanitized CLI response.",
         "<b>RAILWAY_TIMEOUT</b>\nRailway did not respond within the allowed time. A temporary network interruption or slow Railway API response may be responsible. Try /monthly again later.",
         "<b>RAILWAY_BAD_RESPONSE</b>\nRailway responded, but the returned data did not contain the fields AnyVid needs. This may indicate an API response change or an incompatible CLI version. The administrator should check the CLI version and logs.",
+        "<b>RAILWAY_AUTH_MISSING</b>\nThe RAILWAY_API_TOKEN environment variable is empty or missing. The Railway usage command requires a workspace-capable API token. Add the token to the Railway service variables and redeploy.",
+        "<b>RAILWAY_WORKSPACE_MISSING</b>\nNo Railway workspace name is configured. Set RAILWAY_WORKSPACE_NAME to the exact workspace name that the API token can access.",
+        "<b>RAILWAY_CLI_MISSING</b>\nThe Railway CLI executable could not be found in the running container. The deployment image may not include the CLI or RAILWAY_CLI_PATH may point to the wrong location.",
+        "<b>RAILWAY_INTERNAL</b>\nAn unexpected error occurred while AnyVid was requesting or formatting Railway usage. A temporary API, environment, or application issue may be responsible. The administrator should inspect the sanitized deployment logs.",
     ])
     await update.effective_message.reply_text("\n\n".join(sections), parse_mode=ParseMode.HTML)
 
