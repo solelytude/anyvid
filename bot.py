@@ -176,10 +176,14 @@ async def help_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
         return
-    sections = ["<b>Possible processing errors and causes</b>"]
+    processing_sections = ["<b>Possible processing errors and causes</b>"]
     for code, description in DIAGNOSTICS.items():
-        sections.append(f"<b>{code}</b>\n{description}")
-    sections.extend([
+        processing_sections.append(f"<b>{code}</b>\n{description}")
+    await update.effective_message.reply_text(
+        "\n\n".join(processing_sections), parse_mode=ParseMode.HTML)
+
+    railway_sections = ["<b>Railway usage errors</b>"]
+    railway_sections.extend([
         "<b>RAILWAY_AUTH_FAILED</b>\nRailway rejected the API token. The token may be invalid, expired, revoked, or missing workspace-level permission. Check that the service uses a valid RAILWAY_API_TOKEN and that the token can access the selected workspace.",
         "<b>RAILWAY_WORKSPACE_INVALID</b>\nThe configured workspace could not be found or accessed. The workspace name may be misspelled, may have changed, or the API token may not have permission to view it. Check RAILWAY_WORKSPACE_NAME and the token's workspace scope.",
         "<b>RAILWAY_QUERY_FAILED</b>\nThe Railway CLI returned an error while requesting usage information. This may be caused by a temporary Railway API issue, a CLI incompatibility, or insufficient access rights. Check the deployment logs for the sanitized CLI response.",
@@ -190,7 +194,8 @@ async def help_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "<b>RAILWAY_CLI_MISSING</b>\nThe Railway CLI executable could not be found in the running container. The deployment image may not include the CLI or RAILWAY_CLI_PATH may point to the wrong location.",
         "<b>RAILWAY_INTERNAL</b>\nAn unexpected error occurred while AnyVid was requesting or formatting Railway usage. A temporary API, environment, or application issue may be responsible. The administrator should inspect the sanitized deployment logs.",
     ])
-    await update.effective_message.reply_text("\n\n".join(sections), parse_mode=ParseMode.HTML)
+    await update.effective_message.reply_text(
+        "\n\n".join(railway_sections), parse_mode=ParseMode.HTML)
 
 
 async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE):
