@@ -475,12 +475,17 @@ def _status_text(stage, file_size, multiple=False):
     return icons[stage] + _status_suffix(file_size, multiple, stage in {"waiting", "downloading"})
 
 
-def _has_multiple_jobs(application, job):
+def _has_multiple_jobs_for_owner(chat_id, user_id):
     try:
         rows = USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing"))
-        return sum(1 for row in rows if row["chat_id"] == job.chat_id and row["user_id"] == job.user_id) > 1
+        return sum(1 for row in rows
+                   if row["chat_id"] == chat_id and row["user_id"] == user_id) > 1
     except Exception:
         return False
+
+
+def _has_multiple_jobs(application, job):
+    return _has_multiple_jobs_for_owner(job.chat_id, job.user_id)
 
 
 async def _safe_reply(message, text, reply_markup=None, parse_mode=None):
@@ -558,7 +563,7 @@ async def _flush_video_intake(application, generation):
                 auto_profile_id = comment_profile_id or (default_profile if is_album_batch else None)
                 if auto_profile_id:
                     status = await _safe_reply(
-                        message, _status_text("waiting", entry["file_size"], _has_multiple_jobs(application, type("JobRef", (), {"chat_id": entry["chat_id"], "user_id": entry["user_id"]})())),
+                        message, _status_text("waiting", entry["file_size"], _has_multiple_jobs_for_owner(entry["chat_id"], entry["user_id"])),
                         parse_mode=ParseMode.HTML)
                     selection = asyncio.get_running_loop().create_future()
                     selection.set_result((
