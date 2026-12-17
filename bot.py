@@ -558,7 +558,7 @@ async def _flush_video_intake(application, generation):
                 auto_profile_id = comment_profile_id or (default_profile if is_album_batch else None)
                 if auto_profile_id:
                     status = await _safe_reply(
-                        message, _status_text("waiting", entry["file_size"], True),
+                        message, _status_text("waiting", entry["file_size"], _has_multiple_jobs(application, type("JobRef", (), {"chat_id": entry["chat_id"], "user_id": entry["user_id"]})())),
                         parse_mode=ParseMode.HTML)
                     selection = asyncio.get_running_loop().create_future()
                     selection.set_result((
@@ -590,7 +590,7 @@ async def _flush_video_intake(application, generation):
                     state="waiting_selection" if not auto_profile_id else "queued",
                     selected_profile_id=auto_profile_id,
                     include_audio=True,
-                    display_name=f"Compression Level: {6 - default_profile}" if is_album_batch else None,
+                    display_name=f"Compression Level: {6 - auto_profile_id}" if auto_profile_id else None,
                     menu_deadline=deadline)
                 application.bot_data["video_queue"].put_nowait(job)
                 queued = True
