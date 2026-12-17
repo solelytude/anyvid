@@ -72,15 +72,15 @@ USER_STORE = None
 ADMIN_USER_IDS = frozenset()
 
 DIAGNOSTICS = {
-    "INPUT_TOO_LARGE": "The input video exceeds the 20 MB limit. Send a smaller file.",
-    "TELEGRAM_DOWNLOAD": "Telegram could not provide the original video. Please send it again.",
-    "VIDEO_ANALYSIS": "The video metadata could not be read. The file may be damaged or unsupported.",
-    "ENCODER_MISSING": "The encoding tools are unavailable. Please contact the bot administrator.",
-    "ENCODE_TIMEOUT": "Encoding took too long and was stopped. Try a shorter or smaller video.",
-    "ENCODE_FAILED": "FFmpeg could not encode this video. Try another source file or profile.",
-    "OUTPUT_INVALID": "The encoded file failed validation or exceeded Telegram's delivery limit.",
-    "TELEGRAM_UPLOAD": "Telegram could not accept the encoded result. Please try again later.",
-    "INTERNAL": "An unexpected processing error occurred. Please contact the bot administrator.",
+    "INPUT_TOO_LARGE": "The source video is larger than AnyVid's 20 MB input limit. This usually happens when the original file is too large; compress it elsewhere or send a smaller version.",
+    "TELEGRAM_DOWNLOAD": "AnyVid could not download the original file from Telegram. The file may no longer be available, Telegram may be temporarily unreachable, or the file reference may have expired. Send the video again and retry.",
+    "VIDEO_ANALYSIS": "FFprobe could not read the video's duration, dimensions, or stream information. This can happen with a damaged, incomplete, unusual, or unsupported media file. Try exporting the video again or sending another copy.",
+    "ENCODER_MISSING": "The FFmpeg or FFprobe executable could not be started. This usually means the hosting image is missing an encoding package or its executable path is configured incorrectly. The administrator should check the deployment and environment configuration.",
+    "ENCODE_TIMEOUT": "The encoding process exceeded its allowed runtime and was stopped. Long videos, complex motion, high-resolution sources, or a busy host can cause this. Retry with a shorter video or a stronger-compression level.",
+    "ENCODE_FAILED": "FFmpeg returned an error while creating the compressed video. Common causes include damaged input data, an unsupported codec or stream, or an encoding process failure. Try another source file or a different compression level.",
+    "OUTPUT_INVALID": "The generated file did not pass validation or exceeded Telegram's output-size limit. This may happen when the source is unusual, the target bitrate cannot be met, or the resulting file is too large. Retry with a higher-compression level.",
+    "TELEGRAM_UPLOAD": "Telegram rejected or failed to receive the encoded result. A temporary network problem, Telegram service issue, or upload restriction may be responsible. The encoding may have succeeded; retry the upload by sending the source again.",
+    "INTERNAL": "An unexpected error occurred outside the known download, analysis, encoding, or upload cases. It may be caused by an unhandled input condition or a temporary application problem. If it repeats, the administrator should inspect the Railway deployment logs.",
 }
 
 class RailwayUsageError(RuntimeError):
@@ -176,17 +176,26 @@ async def help_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
         return
-    lines = ["Possible processing errors and causes:"]
+    processing_sections = ["<b>Possible processing errors and causes</b>"]
     for code, description in DIAGNOSTICS.items():
-        lines.append(f"{code}: {description}")
-    lines.extend([
-        "RAILWAY_AUTH_FAILED: Railway rejected the API token or its access scope.",
-        "RAILWAY_WORKSPACE_INVALID: The configured workspace name is incorrect or inaccessible.",
-        "RAILWAY_QUERY_FAILED: Railway CLI could not retrieve usage information.",
-        "RAILWAY_TIMEOUT: Railway did not respond within the allowed time.",
-        "RAILWAY_BAD_RESPONSE: Railway returned data in an unexpected format.",
+        processing_sections.append(f"<b>{code}</b>\n{description}")
+    await update.effective_message.reply_text(
+        "\n\n".join(processing_sections), parse_mode=ParseMode.HTML)
+
+    railway_sections = ["<b>Railway usage errors</b>"]
+    railway_sections.extend([
+        "<b>RAILWAY_AUTH_FAILED</b>\nRailway rejected the API token. The token may be invalid, expired, revoked, or missing workspace-level permission. Check that the service uses a valid RAILWAY_API_TOKEN and that the token can access the selected workspace.",
+        "<b>RAILWAY_WORKSPACE_INVALID</b>\nThe configured workspace could not be found or accessed. The workspace name may be misspelled, may have changed, or the API token may not have permission to view it. Check RAILWAY_WORKSPACE_NAME and the token's workspace scope.",
+        "<b>RAILWAY_QUERY_FAILED</b>\nThe Railway CLI returned an error while requesting usage information. This may be caused by a temporary Railway API issue, a CLI incompatibility, or insufficient access rights. Check the deployment logs for the sanitized CLI response.",
+        "<b>RAILWAY_TIMEOUT</b>\nRailway did not respond within the allowed time. A temporary network interruption or slow Railway API response may be responsible. Try /monthly again later.",
+        "<b>RAILWAY_BAD_RESPONSE</b>\nRailway responded, but the returned data did not contain the fields AnyVid needs. This may indicate an API response change or an incompatible CLI version. The administrator should check the CLI version and logs.",
+        "<b>RAILWAY_AUTH_MISSING</b>\nThe RAILWAY_API_TOKEN environment variable is empty or missing. The Railway usage command requires a workspace-capable API token. Add the token to the Railway service variables and redeploy.",
+        "<b>RAILWAY_WORKSPACE_MISSING</b>\nNo Railway workspace name is configured. Set RAILWAY_WORKSPACE_NAME to the exact workspace name that the API token can access.",
+        "<b>RAILWAY_CLI_MISSING</b>\nThe Railway CLI executable could not be found in the running container. The deployment image may not include the CLI or RAILWAY_CLI_PATH may point to the wrong location.",
+        "<b>RAILWAY_INTERNAL</b>\nAn unexpected error occurred while AnyVid was requesting or formatting Railway usage. A temporary API, environment, or application issue may be responsible. The administrator should inspect the sanitized deployment logs.",
     ])
-    await update.effective_message.reply_text("\n".join(lines))
+    await update.effective_message.reply_text(
+        "\n\n".join(railway_sections), parse_mode=ParseMode.HTML)
 
 
 async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -325,12 +334,26 @@ async def _show_user_list(query, store):
     await query.edit_message_text(body, reply_markup=_users_panel_keyboard())
 
 async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not _is_admin(update):
-        return
+    raw_value = (update.effective_message.text or "").strip()
     action = context.user_data.get("user_admin_action")
+    if action and _is_admin(update):
+        pass
+    elif _is_authorized(update):
+        # Telegram's forward comment is delivered as a separate text message
+        # immediately before the forwarded video. Only an exact level digit
+        # is treated as an encoding instruction.
+        level_comments = context.application.bot_data.setdefault("level_comments", {})
+        key = (update.effective_chat.id, update.effective_user.id)
+        profile_id = parse_level_comment(raw_value)
+        if profile_id:
+            level_comments[key] = (update.effective_message.message_id, profile_id)
+        else:
+            level_comments.pop(key, None)
+        return
+    else:
+        return
     if not action:
         return
-    raw_value = (update.effective_message.text or "").strip()
     if not raw_value.isdigit() or int(raw_value) <= 0:
         await update.effective_message.reply_text(
             "Please send a valid numeric Telegram user ID, or /cancel.")
@@ -384,6 +407,13 @@ async def monthly_usage(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if _is_admin(update) and detail:
             message += f"\n\nRailway detail: {detail[:350]}"
         await status.edit_text(message)
+
+def parse_level_comment(text):
+    value = (text or "").strip()
+    if value in {"1", "2", "3", "4", "5"}:
+        return 6 - int(value)
+    return None
+
 
 def extract_video(message):
     if message.video:
@@ -454,17 +484,24 @@ def _status_text(stage, file_size, multiple=False):
     return icons[stage] + _status_suffix(file_size, multiple, stage in {"waiting", "downloading"})
 
 
-def _has_multiple_jobs(application, job):
+def _has_multiple_jobs_for_owner(chat_id, user_id):
     try:
         rows = USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing"))
-        return sum(1 for row in rows if row["chat_id"] == job.chat_id and row["user_id"] == job.user_id) > 1
+        return sum(1 for row in rows
+                   if row["chat_id"] == chat_id and row["user_id"] == user_id) > 1
     except Exception:
         return False
 
 
+def _has_multiple_jobs(application, job):
+    return _has_multiple_jobs_for_owner(job.chat_id, job.user_id)
+
+
 async def _safe_reply(message, text, reply_markup=None, parse_mode=None):
     try:
-        return await message.reply_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
+        return await message.reply_text(
+            text, reply_markup=reply_markup, parse_mode=parse_mode,
+            reply_parameters=ReplyParameters(message_id=message.message_id))
     except TelegramError:
         logger.exception("Could not send video status message; processing will continue.")
         return None
@@ -472,7 +509,7 @@ async def _safe_reply(message, text, reply_markup=None, parse_mode=None):
 
 async def _expire_video_menu(job, application):
     try:
-        await asyncio.sleep(5)
+        await asyncio.sleep(7)
         if job.selection.done():
             return
         row = USER_STORE.get_video_job(job.token)
@@ -489,7 +526,9 @@ async def _expire_video_menu(job, application):
         if job.status_message:
             try:
                 await job.status_message.edit_text(
-                    "Default compression selected. Waiting in queue...")
+                    _status_text("waiting", job.file_size,
+                                 _has_multiple_jobs(application, job)),
+                    parse_mode=ParseMode.HTML)
                 await job.status_message.edit_reply_markup(reply_markup=None)
             except TelegramError:
                 logger.warning("Could not update the expired compression menu.")
@@ -529,14 +568,16 @@ async def _flush_video_intake(application, generation):
                     default_profile = DEFAULT_PROFILE_ID
 
                 message = entry["message"]
-                if is_album_batch:
+                comment_profile_id = persisted.get("selected_profile_id")
+                auto_profile_id = comment_profile_id or (default_profile if is_album_batch else None)
+                if auto_profile_id:
                     status = await _safe_reply(
-                        message, _status_text("waiting", entry["file_size"], True),
+                        message, _status_text("waiting", entry["file_size"], _has_multiple_jobs_for_owner(entry["chat_id"], entry["user_id"])),
                         parse_mode=ParseMode.HTML)
                     selection = asyncio.get_running_loop().create_future()
                     selection.set_result((
-                        default_profile, True,
-                        f"Compression Level: {6 - default_profile}"))
+                        auto_profile_id, True,
+                        f"Compression Level: {6 - auto_profile_id}"))
                 else:
                     file_size = entry["file_size"]
                     size_text = _mb(file_size) if file_size else "Unknown"
@@ -544,7 +585,7 @@ async def _flush_video_intake(application, generation):
                     name_text = Path(file_name).name if file_name else "Received video"
                     status = await _safe_reply(
                         message,
-                        f"{name_text}\nSize: {size_text}\n\nChoose the compression level:",
+                        f"{name_text}\nSize: {size_text}\n\nChoose the compression level:\n\n/cancel",
                         reply_markup=video_keyboard(entry["token"]))
                     selection = asyncio.get_running_loop().create_future()
 
@@ -554,21 +595,21 @@ async def _flush_video_intake(application, generation):
                     original_message=message, status_message=status,
                     selection=selection, default_profile_id=default_profile,
                     file_size=entry["file_size"])
-                if not is_album_batch:
+                if not auto_profile_id:
                     pending_videos[job.token] = job
-                deadline = time.time() + 5 if not is_album_batch else None
+                deadline = time.time() + 7 if not auto_profile_id else None
                 application.bot_data["store"].update_video_job(
                     job.token,
                     status_message_id=status.message_id if status else None,
-                    state="waiting_selection" if not is_album_batch else "queued",
-                    selected_profile_id=default_profile if is_album_batch else None,
+                    state="waiting_selection" if not auto_profile_id else "queued",
+                    selected_profile_id=auto_profile_id,
                     include_audio=True,
-                    display_name=f"Compression Level: {6 - default_profile}" if is_album_batch else None,
+                    display_name=f"Compression Level: {6 - auto_profile_id}" if auto_profile_id else None,
                     menu_deadline=deadline)
                 application.bot_data["video_queue"].put_nowait(job)
                 queued = True
 
-                if not is_album_batch:
+                if not auto_profile_id:
                     try:
                         application.create_task(_expire_video_menu(job, application))
                     except Exception:
@@ -608,18 +649,26 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     application = context.application
     token = uuid.uuid4().hex[:12]
+    level_comments = application.bot_data.setdefault("level_comments", {})
+    comment_key = (update.effective_chat.id, update.effective_user.id)
+    previous_comment = level_comments.pop(comment_key, None)
+    comment_profile_id = None
+    if previous_comment and previous_comment[0] + 1 == message.message_id:
+        comment_profile_id = previous_comment[1]
     entry = {
         "token": token, "chat_id": update.effective_chat.id,
         "user_id": update.effective_user.id, "file_id": file_id,
         "file_size": file_size, "file_name": file_name,
         "message": message, "media_group_id": message.media_group_id,
+        "comment_profile_id": comment_profile_id,
     }
     lock = application.bot_data["video_intake_lock"]
     application.bot_data["store"].add_video_job(
         token=token, chat_id=entry["chat_id"], user_id=entry["user_id"],
         file_id=file_id, file_size=file_size, file_name=file_name,
         original_message_id=message.message_id,
-        media_group_id=message.media_group_id, state="intake")
+        media_group_id=message.media_group_id, state="intake",
+        selected_profile_id=comment_profile_id)
     async with lock:
         application.bot_data["video_intake"].append(entry)
         application.bot_data["video_intake_generation"] += 1

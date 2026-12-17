@@ -13,6 +13,7 @@ A private Telegram video compression bot powered by FFmpeg.
 - Analyzes motion from low-resolution samples and adjusts the target size modestly.
 - Stores each chat's default profile, authorized-user list, and persistent video queue in SQLite.
 - Restores unfinished queue jobs after a process restart and processes only one video at a time.
+- Shows the compression menu for seven seconds; an exact level digit (1–5) in the Telegram forward comment immediately before a single video selects that level directly.
 - Supports /cancel, /cancel_remainings, and /cancel_all for queue control.
 - Displays /options with command descriptions and /help with diagnostic explanations.
 - Provides Railway workspace resource usage and billing-cycle reset information through /monthly.
