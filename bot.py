@@ -256,43 +256,115 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Use /options to view bot commands and /monthly for Railway resource usage.")
 
 
+def _options_keyboard(is_admin=False):
+    rows = [
+        [InlineKeyboardButton("Default Compression", callback_data="option:default")],
+        [InlineKeyboardButton("Custom Level", callback_data="option:custom")],
+        [InlineKeyboardButton("Help", callback_data="option:help")],
+    ]
+    if is_admin:
+        rows.insert(0, [InlineKeyboardButton("Manage Users", callback_data="option:users")])
+    return InlineKeyboardMarkup(rows)
+
+
 async def options_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
         return
-    lines = [
-        "/manage_users — Manage the authorized users (administrator only)",
-        "/default_compression — Set the default compression level for encoding videos",
-        "/custum_level — Define a custom compression level for encoding videos",
-        "/help — View possible errors and their causes",
-    ]
-    await update.effective_message.reply_text("AnyVid Options\n\n" + "\n".join(lines))
+    await update.effective_message.reply_text(
+        "AnyVid Options", reply_markup=_options_keyboard(_is_admin(update)))
+
+
+RAILWAY_DIAGNOSTICS = [
+    ("RAILWAY_AUTH_FAILED", "Railway rejected the API token. It may be invalid, expired, revoked, or missing workspace-level permission. Check the service's RAILWAY_API_TOKEN and its workspace access."),
+    ("RAILWAY_WORKSPACE_INVALID", "The configured workspace could not be found or accessed. Check RAILWAY_WORKSPACE_NAME and the token's workspace scope."),
+    ("RAILWAY_QUERY_FAILED", "The Railway CLI returned an error while requesting usage information. A temporary API issue, CLI incompatibility, or insufficient access rights may be responsible."),
+    ("RAILWAY_TIMEOUT", "Railway did not respond within the allowed time. Try /monthly again later."),
+    ("RAILWAY_BAD_RESPONSE", "Railway responded, but the returned data did not contain the fields AnyVid needs. The administrator should check the CLI version and logs."),
+    ("RAILWAY_AUTH_MISSING", "The RAILWAY_API_TOKEN environment variable is empty or missing. Add a workspace-capable API token to the Railway service variables and redeploy."),
+    ("RAILWAY_WORKSPACE_MISSING", "No Railway workspace name is configured. Set RAILWAY_WORKSPACE_NAME to the exact workspace name."),
+    ("RAILWAY_CLI_MISSING", "The Railway CLI executable could not be found in the running container. Check the deployment image and RAILWAY_CLI_PATH."),
+    ("RAILWAY_INTERNAL", "An unexpected error occurred while AnyVid was requesting or formatting Railway usage. Inspect the sanitized deployment logs."),
+]
+
+
+def _help_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Errors and Causes", callback_data="help:errors")],
+        [InlineKeyboardButton("Encoding Levels", callback_data="help:levels")],
+        [InlineKeyboardButton("Levels Editor (Beta)", callback_data="help:editor")],
+    ])
+
+
+def _errors_text():
+    sections = ["<b>Possible processing errors and causes</b>"]
+    sections.extend(f"<b>{code}</b>\\n{description}" for code, description in DIAGNOSTICS.items())
+    sections.append("<b>Railway usage errors</b>")
+    sections.extend(f"<b>{code}</b>\\n{description}" for code, description in RAILWAY_DIAGNOSTICS)
+    return "\\n\\n".join(sections)
+
+
+def _encoding_levels_text(store=None, chat_id=None):
+    sections = ["<b>Encoding Levels</b>"]
+    for profile_id in sorted(PROFILES):
+        profile = _resolve_profile(store, chat_id, profile_id)
+        sections.append(
+            f"<b>Level {6 - profile_id}</b>\\n"
+            f"Encoder: {profile.video_codec}\\n"
+            f"Resolution limit: {profile.max_dimension} px\\n"
+            f"Max size target: {profile.target_kib_per_30_seconds} KiB / 30 sec\\n"
+            f"Audio: Opus {profile.audio_bitrate_kbps} kbps\\n"
+            f"Preset: {profile.preset.title()}\\n"
+            f"Encoding: {'2-Pass' if profile.use_two_pass else '1-Pass'}")
+    sections.append("<b>0 Custom</b>\\nUses the custom profile saved in /custum_level.")
+    sections.append("<b>Gif MQ</b>\\nLevel 4 settings · silent MP4 · 1-Pass.")
+    sections.append("<b>Gif LQ</b>\\nLevel 5 settings · silent MP4 · 1-Pass.")
+    sections.append("<b>Passthrough</b>\\nCopies the original video stream and converts audio to Opus 20 kbps.")
+    return "\\n\\n".join(sections)
 
 
 async def help_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
         return
-    processing_sections = ["<b>Possible processing errors and causes</b>"]
-    for code, description in DIAGNOSTICS.items():
-        processing_sections.append(f"<b>{code}</b>\n{description}")
-    await update.effective_message.reply_text(
-        "\n\n".join(processing_sections), parse_mode=ParseMode.HTML)
+    await update.effective_message.reply_text("Help", reply_markup=_help_keyboard())
 
-    railway_sections = ["<b>Railway usage errors</b>"]
-    railway_sections.extend([
-        "<b>RAILWAY_AUTH_FAILED</b>\nRailway rejected the API token. The token may be invalid, expired, revoked, or missing workspace-level permission. Check that the service uses a valid RAILWAY_API_TOKEN and that the token can access the selected workspace.",
-        "<b>RAILWAY_WORKSPACE_INVALID</b>\nThe configured workspace could not be found or accessed. The workspace name may be misspelled, may have changed, or the API token may not have permission to view it. Check RAILWAY_WORKSPACE_NAME and the token's workspace scope.",
-        "<b>RAILWAY_QUERY_FAILED</b>\nThe Railway CLI returned an error while requesting usage information. This may be caused by a temporary Railway API issue, a CLI incompatibility, or insufficient access rights. Check the deployment logs for the sanitized CLI response.",
-        "<b>RAILWAY_TIMEOUT</b>\nRailway did not respond within the allowed time. A temporary network interruption or slow Railway API response may be responsible. Try /monthly again later.",
-        "<b>RAILWAY_BAD_RESPONSE</b>\nRailway responded, but the returned data did not contain the fields AnyVid needs. This may indicate an API response change or an incompatible CLI version. The administrator should check the CLI version and logs.",
-        "<b>RAILWAY_AUTH_MISSING</b>\nThe RAILWAY_API_TOKEN environment variable is empty or missing. The Railway usage command requires a workspace-capable API token. Add the token to the Railway service variables and redeploy.",
-        "<b>RAILWAY_WORKSPACE_MISSING</b>\nNo Railway workspace name is configured. Set RAILWAY_WORKSPACE_NAME to the exact workspace name that the API token can access.",
-        "<b>RAILWAY_CLI_MISSING</b>\nThe Railway CLI executable could not be found in the running container. The deployment image may not include the CLI or RAILWAY_CLI_PATH may point to the wrong location.",
-        "<b>RAILWAY_INTERNAL</b>\nAn unexpected error occurred while AnyVid was requesting or formatting Railway usage. A temporary API, environment, or application issue may be responsible. The administrator should inspect the sanitized deployment logs.",
-    ])
-    await update.effective_message.reply_text(
-        "\n\n".join(railway_sections), parse_mode=ParseMode.HTML)
+
+LEVEL_EDITOR_ROWS = {
+    "codec": [("x264", "x264"), ("x265", "x265")],
+    "max_size": [("560", "560 KiB"), ("800", "800 KiB"), ("1200", "1,200 KiB"),
+                 ("1800", "1,800 KiB"), ("2600", "2,600 KiB")],
+    "resolution": [("240", "240p"), ("360", "360p"), ("480", "480p"),
+                   ("540", "540p"), ("720", "720p")],
+    "audio": [("20", "Opus 20"), ("40", "Opus 40")],
+    "preset": [(v, v.title()) for v in ("fast", "medium", "slow", "slower", "placebo")],
+    "passes": [("1", "1-Pass"), ("2", "2-Pass")],
+}
+
+
+def _base_level_config(profile_id):
+    profile = PROFILES[profile_id]
+    resolution = {426: "240", 640: "360", 854: "480", 960: "540", 1280: "720"}.get(profile.max_dimension, "360")
+    return {"codec": profile.video_codec, "max_size": str(profile.target_kib_per_30_seconds),
+            "resolution": resolution, "audio": str(profile.audio_bitrate_kbps),
+            "preset": profile.preset, "passes": "2" if profile.use_two_pass else "1"}
+
+
+def _level_editor_keyboard(token, config):
+    rows = [[InlineKeyboardButton(
+        ("✓ " if value == config[key] else "") + label,
+        callback_data=f"le:{token}:{key}:{value}") for value, label in options]
+        for key, options in LEVEL_EDITOR_ROWS.items()]
+    rows.append([InlineKeyboardButton("💾 Save Level", callback_data=f"les:{token}")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _show_levels_editor(query, context):
+    context.user_data.pop("levels_editor", None)
+    rows = [[InlineKeyboardButton(f"Level {6 - pid}", callback_data=f"lelevel:{pid}")]
+            for pid in sorted(PROFILES, reverse=True)]
+    await query.edit_message_text("Levels Editor (Beta)\\nChoose a predefined level:",
+                                  reply_markup=InlineKeyboardMarkup(rows))
 
 
 async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE):
