@@ -345,6 +345,7 @@ def _encoding_levels_text(store=None, chat_id=None):
             f"<b>Level {6 - profile_id}</b>\n"
             f"Encoder: {profile.video_codec}\n"
             f"Resolution limit: {profile.max_dimension} px\n"
+            f"Video bitrate: Target-based (varies with duration and audio)\n"
             f"Max size target: {profile.target_kib_per_30_seconds} KiB / 30 sec\n"
             f"Audio: Opus {profile.audio_bitrate_kbps} kbps\n"
             f"Preset: {profile.preset.title()}\n"
@@ -1027,16 +1028,9 @@ async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(rows) == 1:
         await _cancel_video_job(context.application, chat_id, user_id, rows[0]["token"])
         return
-    if not rows:
-        return
-    choices = []
-    for row in rows:
-        label = (row.get("file_name") or "Video").rsplit("/", 1)[-1][:40]
-        choices.append([InlineKeyboardButton(
-            f"❌ {label}", callback_data=f"canceljob:{row['token']}")])
-    await context.application.bot.send_message(
-        chat_id=chat_id, text="Select the video to cancel:",
-        reply_markup=InlineKeyboardMarkup(choices))
+    # For multiple jobs, use the per-video Cancel buttons. Never show a chooser
+    # from the generic command because it cannot identify the intended video.
+    return
 
 
 
@@ -1213,8 +1207,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text("This profile is not available.")
             return
         store.set_default_profile(chat_id, profile_id)
-        profile_name = {-1: "Passthrough", -2: "Gif LQ", -3: "Gif MQ", 0: "0 Custom"}.get(
-            profile_id, PROFILES[profile_id].name)
+        profile_name = {-1: "Passthrough", -2: "Gif LQ", -3: "Gif MQ", 0: "0 Custom"}.get(profile_id)
+        if profile_name is None:
+            profile_name = PROFILES[profile_id].name
         await query.edit_message_text(f"Default compression set to {profile_name}.")
         return
     if action == "canceljob":
@@ -1273,7 +1268,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.edit_message_text(
         _status_text("waiting", job.file_size, _has_multiple_jobs(context.application, job)),
         parse_mode=ParseMode.HTML, reply_markup=_cancel_keyboard(token))
-    await query.edit_message_reply_markup(reply_markup=None)
 
 def _classify_processing_error(exc, stage):
     if isinstance(exc, FileNotFoundError):
