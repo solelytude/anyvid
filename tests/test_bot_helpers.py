@@ -46,7 +46,6 @@ class ForwardCommentLevelTests(unittest.TestCase):
         config = {
             "codec": "x264", "bitrate": "auto", "resolution": "360",
             "audio": "20", "preset": "medium", "passes": "1",
-            "max_size": "800",
         }
         keyboard = _level_editor_keyboard("abc", config)
         self.assertEqual(keyboard.inline_keyboard[-1][0].text, "💾 Save Level")
@@ -92,13 +91,13 @@ class CustomProfileResolutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             store = SettingsStore(f"{folder}/settings.sqlite3")
             store.save_level_profile(123, 3, {
-                "codec": "x265", "max_size": "1800", "resolution": "720",
+                "codec": "x265", "resolution": "720",
                 "audio": "40", "preset": "slower", "passes": "2",
             })
             profile = _resolve_profile(store, 123, 3)
             self.assertEqual(profile.video_codec, "x265")
             self.assertEqual(profile.max_dimension, 1280)
-            self.assertEqual(profile.target_kib_per_30_seconds, 1800)
+            self.assertEqual(profile.target_kib_per_30_seconds, 1200)
             self.assertEqual(profile.audio_bitrate_kbps, 40)
             self.assertEqual(profile.preset, "slower")
             self.assertTrue(profile.use_two_pass)
