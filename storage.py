@@ -31,6 +31,16 @@ class SettingsStore:
         """)
 
         self._connection.execute("""
+            CREATE TABLE IF NOT EXISTS level_profiles (
+                chat_id INTEGER NOT NULL,
+                profile_id INTEGER NOT NULL,
+                config_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (chat_id, profile_id)
+            )
+        """)
+
+        self._connection.execute("""
             CREATE TABLE IF NOT EXISTS app_metadata (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -118,6 +128,30 @@ class SettingsStore:
         row = self._connection.execute(
             "SELECT config_json FROM custom_profiles WHERE chat_id = ?",
             (int(chat_id),),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            value = json.loads(row[0])
+        except (TypeError, json.JSONDecodeError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    def save_level_profile(self, chat_id: int, profile_id: int, config: dict) -> None:
+        payload = json.dumps(config, separators=(",", ":"), sort_keys=True)
+        self._connection.execute("""
+            INSERT INTO level_profiles (chat_id, profile_id, config_json)
+            VALUES (?, ?, ?)
+            ON CONFLICT(chat_id, profile_id) DO UPDATE SET
+                config_json = excluded.config_json,
+                updated_at = CURRENT_TIMESTAMP
+        """, (int(chat_id), int(profile_id), payload))
+        self._connection.commit()
+
+    def get_level_profile(self, chat_id: int, profile_id: int):
+        row = self._connection.execute(
+            "SELECT config_json FROM level_profiles WHERE chat_id = ? AND profile_id = ?",
+            (int(chat_id), int(profile_id)),
         ).fetchone()
         if not row:
             return None
