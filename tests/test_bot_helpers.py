@@ -84,6 +84,21 @@ class CustomProfileResolutionTests(unittest.TestCase):
             self.assertTrue(profile.use_two_pass)
             store.close()
 
+    def test_special_default_profiles_map_to_correct_processing_choices(self):
+        from bot import _default_profile_choice
+        with tempfile.TemporaryDirectory() as folder:
+            store = SettingsStore(f"{folder}/settings.sqlite3")
+            self.assertEqual(_default_profile_choice(store, 10, -1), (-1, True, "Passthrough"))
+            self.assertEqual(_default_profile_choice(store, 10, -2), (1, False, "Gif LQ"))
+            self.assertEqual(_default_profile_choice(store, 10, -3), (2, False, "Gif MQ"))
+            self.assertEqual(_default_profile_choice(store, 10, 0), (2, True, "Compression Level: 4"))
+            store.save_custom_profile(10, {
+                "codec": "x264", "bitrate": "180", "resolution": "360",
+                "audio": "20", "preset": "medium", "two_pass": False,
+            })
+            self.assertEqual(_default_profile_choice(store, 10, 0), (0, True, "Compression Level: 0 (Custum)"))
+            store.close()
+
     def test_custom_bitrate_labels_keep_original_names_but_values_are_reduced(self):
         options = dict(CUSTOM_LEVEL_ROWS["bitrate"][1])
         self.assertEqual(options, {
