@@ -117,17 +117,24 @@ CUSTOM_LEVEL_ROWS = {
     "passes": ("", [("1", "1-Pass"), ("2", "2-Pass")]),
 }
 CUSTOM_LEVEL_DEFAULTS = {
-    "codec": "x264", "bitrate": "200", "resolution": "360",
+    "codec": "x264", "bitrate": "180", "resolution": "360",
     "audio": "20", "preset": "medium", "passes": "1",
 }
 CUSTOM_DIMENSIONS = {"240": 426, "360": 640, "480": 854, "540": 960, "720": 1280}
 
 
 def _profile_display_name(profile_id):
-    return "Compression Level: 0 (Custum)" if profile_id == CUSTOM_PROFILE_ID else f"Compression Level: {6 - profile_id}"
+    if profile_id == -1:
+        return "Passthrough"
+    if profile_id == CUSTOM_PROFILE_ID:
+        return "Compression Level: 0 (Custum)"
+    return f"Compression Level: {6 - profile_id}"
 
 
 def _resolve_profile(store, chat_id, profile_id):
+    if profile_id == -1:
+        return EncodingProfile(-1, "Passthrough", "Video copy · Opus 20 kbps",
+                               0, 20, 0, False)
     if profile_id == CUSTOM_PROFILE_ID:
         config = store.get_custom_profile(chat_id)
         if not config:
@@ -808,7 +815,7 @@ async def video_queue_worker(application):
             if not row or row["state"] == "cancelled":
                 if job.status_message:
                     try:
-                        await job.status_message.edit_text("❌ Processing cancelled.")
+                        await job.status_message.edit_text("❌ Cancelled")
                     except TelegramError:
                         pass
                 store.delete_video_job(job.token)
@@ -819,14 +826,12 @@ async def video_queue_worker(application):
             if not row or row["state"] == "cancelled":
                 if job.status_message:
                     try:
-                        await job.status_message.edit_text("❌ Processing cancelled.")
+                        await job.status_message.edit_text("❌ Cancelled")
                     except TelegramError:
                         pass
                 store.delete_video_job(job.token)
                 continue
-            profile = (EncodingProfile(-1, "Passthrough", "Video copy · Opus 20 kbps",
-                                       0, 20, 0, False)
-                       if profile_id == -1 else _resolve_profile(store, job.chat_id, profile_id))
+            profile = _resolve_profile(store, job.chat_id, profile_id)
             if profile is None:
                 profile_id = DEFAULT_PROFILE_ID
                 profile = PROFILES[DEFAULT_PROFILE_ID]
