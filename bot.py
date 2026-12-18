@@ -60,6 +60,8 @@ class VideoJob:
     selection: asyncio.Future
     default_profile_id: int
     file_size: int | None = None
+    default_include_audio: bool = True
+    default_display_name: str | None = None
 
     @property
     def pending(self):
@@ -126,9 +128,29 @@ CUSTOM_DIMENSIONS = {"240": 426, "360": 640, "480": 854, "540": 960, "720": 1280
 def _profile_display_name(profile_id):
     if profile_id == -1:
         return "Passthrough"
+    if profile_id == -2:
+        return "Gif LQ"
+    if profile_id == -3:
+        return "Gif MQ"
     if profile_id == CUSTOM_PROFILE_ID:
         return "Compression Level: 0 (Custum)"
     return f"Compression Level: {6 - profile_id}"
+
+
+def _default_profile_choice(store, chat_id, profile_id=None):
+    if profile_id is None:
+        profile_id = store.get_default_profile(chat_id)
+    if profile_id == -2:
+        return 1, False, "Gif LQ"
+    if profile_id == -3:
+        return 2, False, "Gif MQ"
+    if profile_id == -1:
+        return -1, True, "Passthrough"
+    if profile_id == CUSTOM_PROFILE_ID and not store.get_custom_profile(chat_id):
+        profile_id = DEFAULT_PROFILE_ID
+    if profile_id not in PROFILES and profile_id != CUSTOM_PROFILE_ID:
+        profile_id = DEFAULT_PROFILE_ID
+    return profile_id, True, _profile_display_name(profile_id)
 
 
 def _resolve_profile(store, chat_id, profile_id):
@@ -768,22 +790,23 @@ async def _expire_video_menu(job, application):
             return
         row = USER_STORE.get_video_job(job.token)
         if not row or row["state"] == "cancelled":
-            job.selection.set_result((job.default_profile_id, True,
-                                      f"Compression Level: {6 - job.default_profile_id}"))
+            job.selection.set_result((job.default_profile_id, job.default_include_audio,
+                                      job.default_display_name or _profile_display_name(job.default_profile_id)))
             return
-        job.selection.set_result((job.default_profile_id, True,
-                                  f"Compression Level: {6 - job.default_profile_id}"))
+        job.selection.set_result((job.default_profile_id, job.default_include_audio,
+                                  job.default_display_name or _profile_display_name(job.default_profile_id)))
         USER_STORE.update_video_job(
             job.token, state="queued", selected_profile_id=job.default_profile_id,
-            include_audio=True, display_name=f"Compression Level: {6 - job.default_profile_id}")
+            include_audio=job.default_include_audio,
+            display_name=job.default_display_name or _profile_display_name(job.default_profile_id))
         pending_videos.pop(job.token, None)
         if job.status_message:
             try:
                 await job.status_message.edit_text(
                     _status_text("waiting", job.file_size,
                                  _has_multiple_jobs(application, job)),
-                    parse_mode=ParseMode.HTML)
-                await job.status_message.edit_reply_markup(reply_markup=None)
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=_cancel_keyboard(job.token))
             except TelegramError:
                 logger.warning("Could not update the expired compression menu.")
     except asyncio.CancelledError:
