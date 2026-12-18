@@ -831,25 +831,33 @@ async def _flush_video_intake(application, generation):
                 application.bot_data["store"].delete_video_job(entry["token"])
                 continue
             default_profile = DEFAULT_PROFILE_ID
+            default_include_audio = True
+            default_display_name = _profile_display_name(DEFAULT_PROFILE_ID)
             status = None
             selection = None
             job = None
             queued = False
             try:
                 try:
-                    default_profile = application.bot_data["store"].get_default_profile(
-                        entry["chat_id"])
+                    default_profile, default_include_audio, default_display_name = _default_profile_choice(
+                        application.bot_data["store"], entry["chat_id"])
                 except Exception:
                     logger.exception("Could not read the default profile; using the built-in default.")
-                if default_profile not in PROFILES:
-                    default_profile = DEFAULT_PROFILE_ID
 
                 message = entry["message"]
                 comment_profile_id = persisted.get("selected_profile_id")
-                auto_profile_id = (comment_profile_id if comment_profile_id is not None
-                                   else (default_profile if is_album_batch else None))
-                if auto_profile_id == CUSTOM_PROFILE_ID and not application.bot_data["store"].get_custom_profile(entry["chat_id"]):
+                if comment_profile_id is not None:
+                    auto_profile_id = comment_profile_id
+                    auto_include_audio = True
+                    auto_display_name = _profile_display_name(auto_profile_id)
+                elif is_album_batch:
                     auto_profile_id = default_profile
+                    auto_include_audio = default_include_audio
+                    auto_display_name = default_display_name
+                else:
+                    auto_profile_id = None
+                    auto_include_audio = True
+                    auto_display_name = None
                 if auto_profile_id is not None:
                     status = await _safe_reply(
                         message, _status_text("waiting", entry["file_size"], _has_multiple_jobs_for_owner(entry["chat_id"], entry["user_id"])),
@@ -857,8 +865,7 @@ async def _flush_video_intake(application, generation):
                         reply_markup=_cancel_keyboard(entry["token"]))
                     selection = asyncio.get_running_loop().create_future()
                     selection.set_result((
-                        auto_profile_id, True,
-                        _profile_display_name(auto_profile_id)))
+                        auto_profile_id, auto_include_audio, auto_display_name))
                 else:
                     file_size = entry["file_size"]
                     size_text = _mb(file_size) if file_size else "Unknown"
@@ -875,7 +882,9 @@ async def _flush_video_intake(application, generation):
                     user_id=entry["user_id"], file_id=entry["file_id"],
                     original_message=message, status_message=status,
                     selection=selection, default_profile_id=default_profile,
-                    file_size=entry["file_size"])
+                    file_size=entry["file_size"],
+                    default_include_audio=default_include_audio,
+                    default_display_name=default_display_name)
                 if auto_profile_id is None:
                     pending_videos[job.token] = job
                 deadline = time.time() + 7 if auto_profile_id is None else None
@@ -884,8 +893,8 @@ async def _flush_video_intake(application, generation):
                     status_message_id=status.message_id if status else None,
                     state="waiting_selection" if auto_profile_id is None else "queued",
                     selected_profile_id=auto_profile_id,
-                    include_audio=True,
-                    display_name=_profile_display_name(auto_profile_id) if auto_profile_id is not None else None,
+                    include_audio=auto_include_audio if auto_profile_id is not None else True,
+                    display_name=auto_display_name,
                     menu_deadline=deadline)
                 application.bot_data["video_queue"].put_nowait(job)
                 queued = True
