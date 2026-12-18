@@ -352,8 +352,7 @@ def _encoding_levels_text(store=None, chat_id=None):
             f"<b>Level {6 - profile_id}</b>\n"
             f"Encoder: {profile.video_codec}\n"
             f"Resolution limit: {profile.max_dimension} px\n"
-            (f"Video bitrate: {profile.video_bitrate_kbps} kbps\n" if profile.video_bitrate_kbps
-             else "Video bitrate: Target-based (varies with duration and audio)\n") +
+            f"Video bitrate: {(str(profile.video_bitrate_kbps) + ' kbps') if profile.video_bitrate_kbps else 'Target-based (varies with duration and audio)'}\n"
             f"Max size target: {profile.target_kib_per_30_seconds} KiB / 30 sec\n"
             f"Audio: Opus {profile.audio_bitrate_kbps} kbps\n"
             f"Preset: {profile.preset.title()}\n"
