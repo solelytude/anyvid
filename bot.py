@@ -1193,7 +1193,7 @@ async def process_video(pending, profile, status_message,
         except asyncio.CancelledError:
             if status_message:
                 try:
-                    await status_message.edit_text("❌ Processing cancelled.")
+                    await status_message.edit_text("❌ Cancelled")
                 except TelegramError:
                     pass
             raise
