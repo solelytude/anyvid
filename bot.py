@@ -814,7 +814,7 @@ async def video_queue_worker(application):
             if not row or row["state"] == "cancelled":
                 if job.status_message:
                     try:
-                        await job.status_message.edit_text("❌ Cancelled")
+                        await job.status_message.edit_text("❌ Cancelled", reply_markup=None)
                     except TelegramError:
                         pass
                 store.delete_video_job(job.token)
@@ -825,7 +825,7 @@ async def video_queue_worker(application):
             if not row or row["state"] == "cancelled":
                 if job.status_message:
                     try:
-                        await job.status_message.edit_text("❌ Cancelled")
+                        await job.status_message.edit_text("❌ Cancelled", reply_markup=None)
                     except TelegramError:
                         pass
                 store.delete_video_job(job.token)
@@ -891,7 +891,8 @@ async def _cancel_video_job(application, chat_id, user_id, token):
     if status_id:
         try:
             await application.bot.edit_message_text(
-                chat_id=chat_id, message_id=status_id, text="❌ Cancelled")
+                chat_id=chat_id, message_id=status_id, text="❌ Cancelled",
+                reply_markup=None)
             return True
         except TelegramError:
             pass
@@ -1222,7 +1223,7 @@ async def process_video(pending, profile, status_message,
         except asyncio.CancelledError:
             if status_message:
                 try:
-                    await status_message.edit_text("❌ Cancelled")
+                    await status_message.edit_text("❌ Cancelled", reply_markup=None)
                 except TelegramError:
                     pass
             raise
