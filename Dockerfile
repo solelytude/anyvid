@@ -1,7 +1,8 @@
 FROM python:3.11-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    DATA_DIR=/app/data
 
 # FFmpeg/FFprobe are used for encoding. Railway CLI is used only to read
 # workspace billing-period usage when an authorized user runs /monthly.
