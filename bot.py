@@ -19,7 +19,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, filters)
 
-from encoder import EncodingError, encode_profile
+from encoder import EncodingError, encode_profile, passthrough_video
 from profiles import CUSTOM_PROFILE_ID, DEFAULT_PROFILE_ID, EncodingProfile, PROFILES
 from storage import SettingsStore
 
@@ -109,25 +109,32 @@ async def _deny_access(update):
         await update.callback_query.answer("Access denied.", show_alert=True)
 
 CUSTOM_LEVEL_ROWS = {
-    "codec": ("Encoder", [("x264", "x264"), ("x265", "x265")]),
-    "bitrate": ("Video bitrate", [("150", "~150 kbps"), ("200", "~200 kbps"), ("270", "~270 kbps"), ("350", "~350 kbps")]),
-    "resolution": ("Resolution", [("240", "240p"), ("360", "360p"), ("480", "480p"), ("540", "540p"), ("720", "720p")]),
-    "audio": ("Audio bitrate", [("20", "Opus 20 kbps"), ("40", "Opus 40 kbps")]),
-    "preset": ("Preset", [("fast", "Fast"), ("medium", "Medium"), ("slow", "Slow"), ("slower", "Slower"), ("placebo", "Placebo")]),
-    "passes": ("Encoding passes", [("1", "1-Pass"), ("2", "2-Pass")]),
+    "codec": ("", [("x264", "x264"), ("x265", "x265")]),
+    "bitrate": ("", [("135", "~150kbps"), ("180", "~200kbps"), ("243", "~270kbps"), ("315", "~350kbps")]),
+    "resolution": ("", [("240", "240p"), ("360", "360p"), ("480", "480p"), ("540", "540p"), ("720", "720p")]),
+    "audio": ("", [("20", "opus 20kbps"), ("40", "opus 40kbps")]),
+    "preset": ("", [("fast", "Fast"), ("medium", "Medium"), ("slow", "Slow"), ("slower", "Slower"), ("placebo", "Placebo")]),
+    "passes": ("", [("1", "1-Pass"), ("2", "2-Pass")]),
 }
 CUSTOM_LEVEL_DEFAULTS = {
-    "codec": "x264", "bitrate": "200", "resolution": "360",
+    "codec": "x264", "bitrate": "180", "resolution": "360",
     "audio": "20", "preset": "medium", "passes": "1",
 }
 CUSTOM_DIMENSIONS = {"240": 426, "360": 640, "480": 854, "540": 960, "720": 1280}
 
 
 def _profile_display_name(profile_id):
-    return "0 Custom" if profile_id == CUSTOM_PROFILE_ID else f"Compression Level: {6 - profile_id}"
+    if profile_id == -1:
+        return "Passthrough"
+    if profile_id == CUSTOM_PROFILE_ID:
+        return "Compression Level: 0 (Custum)"
+    return f"Compression Level: {6 - profile_id}"
 
 
 def _resolve_profile(store, chat_id, profile_id):
+    if profile_id == -1:
+        return EncodingProfile(-1, "Passthrough", "Video copy · Opus 20 kbps",
+                               0, 20, 0, False)
     if profile_id == CUSTOM_PROFILE_ID:
         config = store.get_custom_profile(chat_id)
         if not config:
@@ -136,19 +143,20 @@ def _resolve_profile(store, chat_id, profile_id):
             resolution = str(config["resolution"])
             codec = str(config["codec"])
             bitrate = int(config["bitrate"])
+            bitrate = {150: 135, 200: 180, 270: 243, 350: 315}.get(bitrate, bitrate)
             audio = int(config["audio"])
             preset = str(config["preset"])
             use_two_pass = bool(config["two_pass"])
             if resolution not in CUSTOM_DIMENSIONS or codec not in {"x264", "x265"}:
                 return None
-            if bitrate not in {150, 200, 270, 350} or audio not in {20, 40}:
+            if bitrate not in {135, 180, 243, 315} or audio not in {20, 40}:
                 return None
             if preset not in {"fast", "medium", "slow", "slower", "placebo"}:
                 return None
         except (KeyError, TypeError, ValueError):
             return None
         return EncodingProfile(
-            CUSTOM_PROFILE_ID, "0 Custom",
+            CUSTOM_PROFILE_ID, "0 (Custum)",
             f"{codec} · {bitrate} kbps · {resolution}p · {preset}",
             CUSTOM_DIMENSIONS[resolution], audio, 0, use_two_pass,
             video_codec=codec, video_bitrate_kbps=bitrate, preset=preset)
@@ -156,9 +164,8 @@ def _resolve_profile(store, chat_id, profile_id):
 
 
 def _custom_row_text(row, config):
-    title, options = CUSTOM_LEVEL_ROWS[row]
-    selected = dict(options).get(config[row], config[row])
-    return f"{title}: {selected}"
+    _, options = CUSTOM_LEVEL_ROWS[row]
+    return dict(options).get(config[row], config[row])
 
 
 def _custom_row_keyboard(token, row, selected):
@@ -197,9 +204,10 @@ def video_keyboard(token):
     return InlineKeyboardMarkup([
         levels,
         [
-            InlineKeyboardButton("Gif LQ", callback_data=f"gif:{token}:lq"),
+            InlineKeyboardButton("Passthrough", callback_data=f"passthrough:{token}"),
             InlineKeyboardButton("Gif MQ", callback_data=f"gif:{token}:mq"),
-            InlineKeyboardButton("0 Custom", callback_data=f"enc:{token}:0"),
+            InlineKeyboardButton("Gif LQ", callback_data=f"gif:{token}:lq"),
+            InlineKeyboardButton("0 (Custum)", callback_data=f"enc:{token}:0"),
         ],
     ])
 
@@ -216,7 +224,7 @@ def _audio_description(info):
 
 def _caption(profile, source, output, display_name=None, used_two_pass=None):
     if profile.use_two_pass and used_two_pass is False:
-        method = " (2-pass failed; 1-pass fallback)"
+        method = " 1-pass (Forced)"
     else:
         method = " (2-pass)" if profile.use_two_pass else ""
     lines = [
@@ -299,6 +307,8 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
     if saved:
         for row in ("codec", "bitrate", "resolution", "audio", "preset"):
             value = str(saved.get(row, config[row]))
+            if row == "bitrate":
+                value = {"150": "135", "200": "180", "270": "243", "350": "315"}.get(value, value)
             if value in dict(CUSTOM_LEVEL_ROWS[row][1]):
                 config[row] = value
         config["passes"] = "2" if saved.get("two_pass") else "1"
@@ -311,7 +321,7 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
             reply_markup=_custom_row_keyboard(token, row, config[row]))
         session["message_ids"][row] = message.message_id
     save_message = await update.effective_message.reply_text(
-        "Save this custom encoding level when all settings are ready:",
+        "💾 Save",
         reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("💾 Save", callback_data=f"cls:{token}")
         ]]))
@@ -703,7 +713,7 @@ async def _flush_video_intake(application, generation):
                     name_text = Path(file_name).name if file_name else "Received video"
                     status = await _safe_reply(
                         message,
-                        f"{name_text}\nSize: {size_text}\n\nChoose the compression level:\n\n/cancel",
+                        f"{name_text}\nSize: {size_text}\n/cancel\nChoose the compression level:",
                         reply_markup=video_keyboard(entry["token"]))
                     selection = asyncio.get_running_loop().create_future()
 
@@ -805,7 +815,7 @@ async def video_queue_worker(application):
             if not row or row["state"] == "cancelled":
                 if job.status_message:
                     try:
-                        await job.status_message.edit_text("❌ Processing cancelled.")
+                        await job.status_message.edit_text("❌ Cancelled")
                     except TelegramError:
                         pass
                 store.delete_video_job(job.token)
@@ -816,7 +826,7 @@ async def video_queue_worker(application):
             if not row or row["state"] == "cancelled":
                 if job.status_message:
                     try:
-                        await job.status_message.edit_text("❌ Processing cancelled.")
+                        await job.status_message.edit_text("❌ Cancelled")
                     except TelegramError:
                         pass
                 store.delete_video_job(job.token)
@@ -859,28 +869,48 @@ async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
         return
+    command_message = update.effective_message
+    replied = command_message.reply_to_message if command_message else None
+    if not replied:
+        await command_message.reply_text("Reply to the video you want to cancel with /cancel.")
+        return
+
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
     store = context.application.bot_data["store"]
-    token = context.args[0] if context.args else None
-    active = context.application.bot_data.get("active_job")
-    if active and active.chat_id == chat_id and active.user_id == user_id and (not token or token == active.token):
-        store.update_video_job(active.token, state="cancelled")
-        task = context.application.bot_data.get("active_task")
-        if task and not task.done():
-            task.cancel()
-        await update.effective_message.reply_text("❌ Current processing cancelled.")
-        return
-    rows = store.list_video_jobs(("intake", "queued", "waiting_selection"))
-    target = next((row for row in rows if row["chat_id"] == chat_id and row["user_id"] == user_id and (not token or row["token"] == token)), None)
+    states = ("intake", "queued", "waiting_selection", "processing")
+    target = next((
+        row for row in store.list_video_jobs(states)
+        if row["chat_id"] == chat_id
+        and row["user_id"] == user_id
+        and row["original_message_id"] == replied.message_id
+    ), None)
     if not target:
-        await update.effective_message.reply_text("There is no active or queued video to cancel.")
+        await command_message.reply_text("No active or queued AnyVid job was found for that video.")
         return
+
     store.update_video_job(target["token"], state="cancelled")
     queued_job = pending_videos.pop(target["token"], None)
     if queued_job and not queued_job.selection.done():
-        queued_job.selection.set_result((queued_job.default_profile_id, True,
-                                         f"Compression Level: {6 - queued_job.default_profile_id}"))
-    await update.effective_message.reply_text("❌ Queued video cancelled.")
+        queued_job.selection.set_result((
+            queued_job.default_profile_id, True,
+            _profile_display_name(queued_job.default_profile_id)))
+
+    active = context.application.bot_data.get("active_job")
+    task = context.application.bot_data.get("active_task")
+    if active and active.token == target["token"] and task and not task.done():
+        task.cancel()
+
+    status_id = target.get("status_message_id")
+    if status_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id, message_id=status_id, text="❌ Cancelled")
+        except TelegramError:
+            pass
+    await context.bot.send_message(
+        chat_id=chat_id, text="❌ Cancelled",
+        reply_parameters=ReplyParameters(message_id=target["original_message_id"])
+    )
 
 
 
@@ -994,7 +1024,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         store.set_default_profile(chat_id, profile_id)
         await query.edit_message_text(f"Default profile set to {PROFILES[profile_id].name}.")
         return
-    if action not in {"enc", "use", "gif"}:
+    if action not in {"enc", "use", "gif", "passthrough"}:
         return
     token = parts[1]
     job = pending_videos.get(token)
@@ -1003,11 +1033,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("This request has expired. Please send the video again.")
         return
     include_audio = action != "gif"
-    if action == "gif":
+    if action == "passthrough":
+        profile_id = -1
+        include_audio = True
+        display_name = "Passthrough"
+    elif action == "gif":
         gif_level = parts[2].lower() if len(parts) > 2 else ""
         if gif_level not in {"lq", "mq"}:
             return
-        profile_id = 1 if gif_level == "lq" else 3
+        profile_id = 1 if gif_level == "lq" else 2
         display_name = "Gif LQ" if gif_level == "lq" else "Gif MQ"
     else:
         try:
@@ -1015,13 +1049,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except (ValueError, IndexError):
             return
         display_name = f"Compression Level: {6 - profile_id}"
-    if profile_id == CUSTOM_PROFILE_ID:
+    if profile_id == -1:
+        pass
+    elif profile_id == CUSTOM_PROFILE_ID:
         if not store.get_custom_profile(chat_id):
             await query.edit_message_text("No custom level has been saved yet. Use /custum_level first.")
             return
     elif profile_id not in PROFILES:
         profile_id = DEFAULT_PROFILE_ID
-    if action != "gif":
+    if action not in {"gif", "passthrough"}:
         display_name = _profile_display_name(profile_id)
     job.selection.set_result((profile_id, include_audio, display_name))
     store.update_video_job(token, state="queued", selected_profile_id=profile_id,
@@ -1095,17 +1131,23 @@ async def process_video(pending, profile, status_message,
                         await status_message.edit_text(status_text, parse_mode=ParseMode.HTML)
                     except TelegramError:
                         logger.warning("Could not update encoding status.")
-                source_info, output_info, bitrate_plan = await encode_profile(
-                    str(input_path), str(output_path),
-                    ffmpeg_path=FFMPEG_PATH, ffprobe_path=FFPROBE_PATH,
-                    target_kib_per_30_seconds=profile.target_kib_per_30_seconds,
-                    use_two_pass=profile.use_two_pass,
-                    max_dimension=profile.max_dimension,
-                    audio_bitrate_kbps=profile.audio_bitrate_kbps,
-                    include_audio=include_audio,
-                    video_codec=profile.video_codec,
-                    video_bitrate_kbps=profile.video_bitrate_kbps,
-                    preset=profile.preset)
+                if profile.profile_id == -1:
+                    source_info, output_info, bitrate_plan = await passthrough_video(
+                        str(input_path), str(output_path),
+                        ffmpeg_path=FFMPEG_PATH, ffprobe_path=FFPROBE_PATH,
+                        audio_bitrate_kbps=20)
+                else:
+                    source_info, output_info, bitrate_plan = await encode_profile(
+                        str(input_path), str(output_path),
+                        ffmpeg_path=FFMPEG_PATH, ffprobe_path=FFPROBE_PATH,
+                        target_kib_per_30_seconds=profile.target_kib_per_30_seconds,
+                        use_two_pass=profile.use_two_pass,
+                        max_dimension=profile.max_dimension,
+                        audio_bitrate_kbps=profile.audio_bitrate_kbps,
+                        include_audio=include_audio,
+                        video_codec=profile.video_codec,
+                        video_bitrate_kbps=profile.video_bitrate_kbps,
+                        preset=profile.preset)
                 stage = "upload"
                 if status_message:
                     try:
@@ -1151,7 +1193,7 @@ async def process_video(pending, profile, status_message,
         except asyncio.CancelledError:
             if status_message:
                 try:
-                    await status_message.edit_text("❌ Processing cancelled.")
+                    await status_message.edit_text("❌ Cancelled")
                 except TelegramError:
                     pass
             raise

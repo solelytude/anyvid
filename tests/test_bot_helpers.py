@@ -1,6 +1,9 @@
 import unittest
 
-from bot import _profile_display_name, _resolve_profile, _status_text, parse_level_comment
+from bot import (CUSTOM_LEVEL_ROWS, _caption, _custom_row_text, _profile_display_name,
+                 _resolve_profile, _status_text, parse_level_comment, video_keyboard)
+from encoder import VideoInfo
+from profiles import EncodingProfile
 from storage import SettingsStore
 import tempfile
 
@@ -12,7 +15,12 @@ class ForwardCommentLevelTests(unittest.TestCase):
             [5, 4, 3, 2, 1],
         )
         self.assertEqual(parse_level_comment("0"), 0)
-        self.assertEqual(_profile_display_name(0), "0 Custom")
+        self.assertEqual(_profile_display_name(0), "Compression Level: 0 (Custum)")
+        self.assertEqual(_profile_display_name(-1), "Passthrough")
+        self.assertEqual(_resolve_profile(None, 1, -1).name, "Passthrough")
+        buttons = video_keyboard("abc").inline_keyboard[1]
+        self.assertEqual([button.text for button in buttons],
+                         ["Passthrough", "Gif MQ", "Gif LQ", "0 (Custum)"])
 
     def test_non_level_comments_are_ignored(self):
         for value in ("", "6", "Level 4", "4.0", "please use 4", "/cancel"):
@@ -36,12 +44,28 @@ class CustomProfileResolutionTests(unittest.TestCase):
             profile = _resolve_profile(store, 123, 0)
             self.assertEqual(profile.profile_id, 0)
             self.assertEqual(profile.video_codec, "x265")
-            self.assertEqual(profile.video_bitrate_kbps, 270)
+            self.assertEqual(profile.video_bitrate_kbps, 243)
             self.assertEqual(profile.max_dimension, 1280)
             self.assertEqual(profile.audio_bitrate_kbps, 40)
             self.assertEqual(profile.preset, "slower")
             self.assertTrue(profile.use_two_pass)
             store.close()
+
+    def test_custom_bitrate_labels_keep_original_names_but_values_are_reduced(self):
+        options = dict(CUSTOM_LEVEL_ROWS["bitrate"][1])
+        self.assertEqual(options, {
+            "135": "~150kbps", "180": "~200kbps",
+            "243": "~270kbps", "315": "~350kbps",
+        })
+        self.assertEqual(_custom_row_text("bitrate", {"bitrate": "243"}), "~270kbps")
+        self.assertEqual(_custom_row_text("codec", {"codec": "x265"}), "x265")
+
+    def test_two_pass_fallback_caption_uses_forced_single_pass_label(self):
+        profile = EncodingProfile(1, "Level 5", "test", 426, 20, 560, True)
+        source = VideoInfo(3.0, 1280, 720, True, 100000, "h264", 500000, "aac", 64000)
+        output = VideoInfo(3.0, 426, 240, True, 50000, "h264", 100000, "opus", 20000)
+        caption = _caption(profile, source, output, "Compression Level: 5", used_two_pass=False)
+        self.assertTrue(caption.startswith("<pre>Compression Level: 5 1-pass (Forced)"))
 
 if __name__ == "__main__":
     unittest.main()
