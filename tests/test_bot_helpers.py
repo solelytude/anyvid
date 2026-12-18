@@ -3,7 +3,8 @@ import unittest
 from bot import (CUSTOM_LEVEL_ROWS, _caption, _custom_row_text, _profile_display_name,
                  _resolve_profile, _status_text, parse_level_comment, video_keyboard)
 from encoder import VideoInfo
-from profiles import EncodingProfile\nfrom storage import SettingsStore
+from profiles import EncodingProfile
+from storage import SettingsStore
 import tempfile
 
 
