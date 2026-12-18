@@ -160,7 +160,30 @@ def _resolve_profile(store, chat_id, profile_id):
             f"{codec} · {bitrate} kbps · {resolution}p · {preset}",
             CUSTOM_DIMENSIONS[resolution], audio, 0, use_two_pass,
             video_codec=codec, video_bitrate_kbps=bitrate, preset=preset)
-    return PROFILES.get(profile_id)
+    profile = PROFILES.get(profile_id)
+    if profile is None:
+        return None
+    saved = store.get_level_profile(chat_id, profile_id) if store else None
+    if not saved:
+        return profile
+    try:
+        codec = str(saved.get("codec", profile.video_codec))
+        max_size = int(saved.get("max_size", profile.target_kib_per_30_seconds))
+        resolution = str(saved.get("resolution", "360"))
+        audio = int(saved.get("audio", profile.audio_bitrate_kbps))
+        preset = str(saved.get("preset", profile.preset))
+        two_pass = str(saved.get("passes", "2" if profile.use_two_pass else "1")) == "2"
+        dimensions = {"240": 426, "360": 640, "480": 854, "540": 960, "720": 1280}
+        if (codec not in {"x264", "x265"} or max_size < 100 or max_size > 10000
+                or resolution not in dimensions or audio not in {20, 40}
+                or preset not in {"fast", "medium", "slow", "slower", "placebo"}):
+            return profile
+        return replace(profile, description=f"{resolution}p · {max_size} KiB/30s · {codec}",
+                       max_dimension=dimensions[resolution], audio_bitrate_kbps=audio,
+                       target_kib_per_30_seconds=max_size, use_two_pass=two_pass,
+                       video_codec=codec, video_bitrate_kbps=None, preset=preset)
+    except (TypeError, ValueError):
+        return profile
 
 
 def _custom_row_text(row, config):
@@ -183,7 +206,7 @@ def _custom_editor_keyboard(token, config):
 
 def _cancel_keyboard(token):
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("/cancel", callback_data=f"canceljob:{token}")
+        InlineKeyboardButton("Cancel", callback_data=f"canceljob:{token}")
     ]])
 
 
@@ -199,11 +222,18 @@ def _custom_profile_summary(config):
     )
 
 
-def profile_keyboard():
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton(f"Level {6 - profile_id}", callback_data=f"default:{profile_id}")
-        for profile_id in sorted(PROFILES, reverse=True)
-    ]])
+def profile_keyboard(current=None):
+    rows = [[InlineKeyboardButton(
+        ("✓ " if current == profile_id else "") + f"Level {6 - profile_id}",
+        callback_data=f"default:{profile_id}")
+        for profile_id in sorted(PROFILES, reverse=True)]]
+    rows.extend([
+        [InlineKeyboardButton(("✓ " if current == 0 else "") + "0 Custom", callback_data="default:0"),
+         InlineKeyboardButton(("✓ " if current == -3 else "") + "Gif MQ", callback_data="default:-3")],
+        [InlineKeyboardButton(("✓ " if current == -2 else "") + "Gif LQ", callback_data="default:-2"),
+         InlineKeyboardButton(("✓ " if current == -1 else "") + "Passthrough", callback_data="default:-1")],
+    ])
+    return InlineKeyboardMarkup(rows)
 
 def video_keyboard(token):
     levels = [
@@ -218,7 +248,7 @@ def video_keyboard(token):
             InlineKeyboardButton("Gif LQ", callback_data=f"gif:{token}:lq"),
             InlineKeyboardButton("0 (Custum)", callback_data=f"enc:{token}:0"),
         ],
-        [InlineKeyboardButton("/cancel", callback_data=f"canceljob:{token}")],
+        [InlineKeyboardButton("Cancel", callback_data=f"canceljob:{token}")],
     ])
 
 def _mb(size):
@@ -237,13 +267,16 @@ def _caption(profile, source, output, display_name=None, used_two_pass=None):
         method = " 1-pass (Forced)"
     else:
         method = " (2-pass)" if profile.use_two_pass else ""
-    lines = [
-        f"{display_name or profile.name}{method}",
-        f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
-        f"Video bitrate: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
+    lines = [f"{display_name or profile.name}{method}"]
+    if profile.profile_id != -1:
+        lines.extend([
+            f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
+            f"Video bitrate: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
+        ])
+    lines.extend([
         f"Audio: {_audio_description(source)} → {_audio_description(output)}",
         f"Size: {_mb(source.size_bytes)} → {_mb(output.size_bytes)}",
-    ]
+    ])
     return "<pre>" + "\n".join(lines) + "</pre>"
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -392,7 +425,7 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
         config["passes"] = "2" if saved.get("two_pass") else "1"
     config["two_pass"] = config["passes"] == "2"
     message = await update.effective_message.reply_text(
-        "\u2063", reply_markup=_custom_editor_keyboard(token, config))
+        "Generate a custom encoding profile:", reply_markup=_custom_editor_keyboard(token, config))
     context.user_data["custom_level_editor"] = {
         "token": token, "config": config, "message_id": message.message_id,
     }
@@ -405,10 +438,11 @@ async def show_default_compression(update: Update, context: ContextTypes.DEFAULT
     chat_id = update.effective_chat.id
     store = context.application.bot_data["store"]
     current = store.get_default_profile(chat_id)
-    current_profile = PROFILES.get(current, PROFILES[DEFAULT_PROFILE_ID])
+    current_name = {-1: "Passthrough", -2: "Gif LQ", -3: "Gif MQ", 0: "0 Custom"}.get(
+        current, PROFILES.get(current, PROFILES[DEFAULT_PROFILE_ID]).name)
     await update.effective_message.reply_text(
-        f"Current default: {current_profile.name}\nChoose your default encoding profile:",
-        reply_markup=profile_keyboard())
+        f"Current default: {current_name}\nChoose your default encoding profile:",
+        reply_markup=profile_keyboard(current))
 
 def _format_money(value):
     try:
@@ -660,11 +694,7 @@ class StoredStatusMessage:
 
 
 def _status_suffix(file_size=None, multiple=False, include_size=False):
-    size = f"\n\n<b>{_mb(file_size) if file_size else 'Unknown'}</b>" if include_size else ""
-    commands = "/cancel"
-    if multiple:
-        commands += "   /cancel_remainings   /cancel_all"
-    return size + "\n\n" + commands
+    return f"\n\n<b>{_mb(file_size) if file_size else 'Unknown'}</b>" if include_size else ""
 
 
 def _status_text(stage, file_size, multiple=False):
