@@ -225,6 +225,7 @@ def _custom_editor_keyboard(token, config):
                 callback_data=f"cl:{token}:{row}:{value}")
             for value, label in options
         ])
+    rows.append([InlineKeyboardButton("❌ Cancell", callback_data=f"clx:{token}")])
     rows.append([InlineKeyboardButton("💾 Save", callback_data=f"cls:{token}")])
     return InlineKeyboardMarkup(rows)
 
@@ -253,9 +254,9 @@ def profile_keyboard(current=None):
         callback_data=f"default:{profile_id}")
         for profile_id in sorted(PROFILES, reverse=True)]]
     rows.extend([
-        [InlineKeyboardButton(("✓ " if current == 0 else "") + "0 Custom", callback_data="default:0"),
-         InlineKeyboardButton(("✓ " if current == -3 else "") + "Gif MQ", callback_data="default:-3")],
         [InlineKeyboardButton(("✓ " if current == -2 else "") + "Gif LQ", callback_data="default:-2"),
+         InlineKeyboardButton(("✓ " if current == -3 else "") + "Gif MQ", callback_data="default:-3")],
+        [InlineKeyboardButton(("✓ " if current == 0 else "") + "0 Custom", callback_data="default:0"),
          InlineKeyboardButton(("✓ " if current == -1 else "") + "Passthrough", callback_data="default:-1")],
     ])
     return InlineKeyboardMarkup(rows)
@@ -318,11 +319,12 @@ def _options_keyboard(is_admin=False):
     rows = [
         [InlineKeyboardButton("Default Compression", callback_data="option:default")],
         [InlineKeyboardButton("Custom Level", callback_data="option:custom")],
-        [InlineKeyboardButton("Levels Editor (Beta)", callback_data="option:editor")],
+        [InlineKeyboardButton("Levels Editor", callback_data="option:editor")],
         [InlineKeyboardButton("Help", callback_data="option:help")],
     ]
     if is_admin:
         rows.insert(0, [InlineKeyboardButton("Manage Users", callback_data="option:users")])
+    rows.append([InlineKeyboardButton("Back", callback_data="nav:back")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -439,6 +441,7 @@ def _level_editor_keyboard(token, config):
         callback_data=f"le:{token}:{key}:{value}") for value, label in options]
         for key, options in LEVEL_EDITOR_ROWS.items()]
     rows.append([InlineKeyboardButton("💾 Save Level", callback_data=f"les:{token}")])
+    rows.append([InlineKeyboardButton("Back", callback_data="leback")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -446,7 +449,8 @@ async def _show_levels_editor(query, context):
     context.user_data.pop("levels_editor", None)
     rows = [[InlineKeyboardButton(f"Level {6 - pid}", callback_data=f"lelevel:{pid}")]
             for pid in sorted(PROFILES, reverse=True)]
-    await query.edit_message_text("Levels Editor (Beta)\nChoose a predefined level:",
+    rows.append([InlineKeyboardButton("Back", callback_data="option:back")])
+    await query.edit_message_text("Levels Editor\nChoose a predefined level:",
                                   reply_markup=InlineKeyboardMarkup(rows))
 
 
@@ -589,6 +593,7 @@ def _users_panel_keyboard():
         [InlineKeyboardButton("Add User", callback_data="users:add"),
          InlineKeyboardButton("Remove User", callback_data="users:remove")],
         [InlineKeyboardButton("User List", callback_data="users:list")],
+        [InlineKeyboardButton("Back", callback_data="option:back")],
     ])
 
 async def manage_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1152,9 +1157,23 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action = parts[0]
     chat_id = update.effective_chat.id
     store = context.application.bot_data["store"]
+    if action == "nav":
+        if len(parts) > 1 and parts[1] == "back":
+            context.user_data.pop("custom_level_editor", None)
+            context.user_data.pop("levels_editor", None)
+            await query.edit_message_text(
+                "Welcome to AnyVid!\n\n"
+                "Send or forward a video smaller than 20 MB to get started. "
+                "Use /options to view bot commands and /monthly for Railway resource usage.")
+        return
     if action == "option":
         target = parts[1] if len(parts) > 1 else ""
-        if target == "default":
+        if target == "back":
+            context.user_data.pop("user_admin_action", None)
+            context.user_data.pop("levels_editor", None)
+            await query.edit_message_text(
+                "AnyVid Options", reply_markup=_options_keyboard(_is_admin(update)))
+        elif target == "default":
             current = store.get_default_profile(chat_id)
             current_name = {-1: "Passthrough", -2: "Gif LQ", -3: "Gif MQ", 0: "0 Custom"}.get(
                 current, PROFILES.get(current, PROFILES[DEFAULT_PROFILE_ID]).name)
@@ -1187,6 +1206,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif target == "back":
             await query.edit_message_text("Help", reply_markup=_help_keyboard())
         return
+    if action == "leback":
+        await _show_levels_editor(query, context)
+        return
     if action == "lelevel":
         try:
             profile_id = int(parts[1])
@@ -1201,7 +1223,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "message_id": query.message.message_id,
         }
         await query.edit_message_text(
-            f"Levels Editor (Beta)\nLevel {6 - profile_id}\n"
+            f"Levels Editor\nLevel {6 - profile_id}\n"
             "Fixed bitrate overrides the max-size target; choose Auto to use the target.\n"
             "Select the settings:",
             reply_markup=_level_editor_keyboard(token, config))
@@ -1229,10 +1251,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton("Back to Levels Editor", callback_data="option:editor")]]))
         context.user_data.pop("levels_editor", None)
         return
-    if action in {"cl", "cls"}:
+    if action in {"cl", "cls", "clx"}:
         session = context.user_data.get("custom_level_editor")
         if not session or len(parts) < 2 or parts[1] != session.get("token"):
             await query.edit_message_text("This custom-level editor has expired.")
+            return
+        if action == "clx":
+            if query.message.message_id != session.get("message_id"):
+                return
+            context.user_data.pop("custom_level_editor", None)
+            await query.edit_message_text(
+                "Custom level editing cancelled.",
+                reply_markup=_options_keyboard(_is_admin(update)))
             return
         if action == "cl":
             if len(parts) != 4:
