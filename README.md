@@ -5,15 +5,17 @@ A private Telegram video compression bot powered by FFmpeg.
 ## Features
 - Accepts Telegram videos up to 20 MiB.
 - Restricts bot use to an SQLite-backed allowlist; the administrator can add and remove users from Telegram.
-- Offers five encoding profiles and per-chat default profile settings.
+- Offers five standard encoding profiles, a per-chat custom encoding profile, and per-chat default profile settings.
 - Sends the encoded video as a reply to the original message whenever Telegram accepts video delivery.
 - Displays source and output resolution, video bitrate, audio codec/bitrate, and file size in a monospace caption.
-- Uses H.264 video, Opus audio, and MP4 output.
+- Uses H.264/H.265 video, Opus audio, and MP4 output.
+- Lets each chat define and save a custom profile with x264/x265, a target video bitrate, resolution, Opus bitrate, encoder preset, and one- or two-pass mode.
+- Automatically retries a failed two-pass encode as single-pass with the same encoding settings.
 - Never upscales the source video.
 - Analyzes motion from low-resolution samples and adjusts the target size modestly.
 - Stores each chat's default profile, authorized-user list, and persistent video queue in SQLite.
 - Restores unfinished queue jobs after a process restart and processes only one video at a time.
-- Shows the compression menu for seven seconds; an exact level digit (1–5) in the Telegram forward comment immediately before a single video selects that level directly.
+- Shows the compression menu for seven seconds; an exact level digit (0–5) in the Telegram forward comment immediately before a single video selects that level directly. Level 0 selects the saved custom profile.
 - Supports /cancel, /cancel_remainings, and /cancel_all for queue control.
 - Displays /options with command descriptions and /help with diagnostic explanations.
 - Provides Railway workspace resource usage and billing-cycle reset information through /monthly.
@@ -31,9 +33,15 @@ A private Telegram video compression bot powered by FFmpeg.
 
 Level 5 targets 30% less data than Level 4 and uses two-pass encoding. Target sizes are planning values, not guaranteed final sizes; motion analysis can adjust them by up to 20%.
 
+## Custom encoding profile
+
+Use `/custum_level` from `/options` to configure the custom profile. Each setting row is presented in its own message and edits that same message when a new option is selected. The profile is saved only when **💾 Save** is pressed. The custom profile is stored per chat and appears as **0 Custom** beside Gif LQ and Gif MQ in the video menu. A forward comment containing exactly `0` selects it directly.
+
+The custom menu offers x264 or x265; video bitrates of approximately 150, 200, 270, or 350 kbps; 240p, 360p, 480p, 540p, or 720p; Opus 20 or 40 kbps; Fast, Medium, Slow, Slower, or Placebo; and one- or two-pass encoding. The selected video bitrate is applied directly to the video stream; audio bitrate is separate.
+
 ## Requirements
 - Python 3.11+
-- FFmpeg with libx264 and libopus
+- FFmpeg with libx264, libx265, and libopus
 - FFprobe
 - Railway CLI (installed by the Dockerfile for Railway deployments)
 - A Telegram bot token from https://t.me/BotFather
