@@ -214,8 +214,11 @@ def _audio_description(info):
         return "None"
     return f"{(info.audio_codec or 'Unknown').upper()} {_bitrate(info.audio_bitrate_bps)}"
 
-def _caption(profile, source, output, display_name=None):
-    method = " (2-pass)" if profile.use_two_pass else ""
+def _caption(profile, source, output, display_name=None, used_two_pass=None):
+    if profile.use_two_pass and used_two_pass is False:
+        method = " (2-pass failed; 1-pass fallback)"
+    else:
+        method = " (2-pass)" if profile.use_two_pass else ""
     lines = [
         f"{display_name or profile.name}{method}",
         f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
@@ -1082,7 +1085,7 @@ async def process_video(pending, profile, status_message,
                         await status_message.edit_text(status_text, parse_mode=ParseMode.HTML)
                     except TelegramError:
                         logger.warning("Could not update encoding status.")
-                source_info, output_info, _ = await encode_profile(
+                source_info, output_info, bitrate_plan = await encode_profile(
                     str(input_path), str(output_path),
                     ffmpeg_path=FFMPEG_PATH, ffprobe_path=FFPROBE_PATH,
                     target_kib_per_30_seconds=profile.target_kib_per_30_seconds,
@@ -1101,7 +1104,8 @@ async def process_video(pending, profile, status_message,
                             parse_mode=ParseMode.HTML)
                     except TelegramError:
                         logger.warning("Could not update upload status.")
-                caption = _caption(profile, source_info, output_info, display_name)
+                caption = _caption(profile, source_info, output_info, display_name,
+                                   used_two_pass=bitrate_plan.used_two_pass)
                 filename = f"anyvid_{display_name or profile.name}.mp4".replace(" ", "_")
                 try:
                     with output_path.open("rb") as output_file:
