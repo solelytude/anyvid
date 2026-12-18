@@ -329,10 +329,14 @@ def _help_keyboard():
     ])
 
 
-def _errors_text():
+def _processing_errors_text():
     sections = ["<b>Possible processing errors and causes</b>"]
     sections.extend(f"<b>{code}</b>\n{description}" for code, description in DIAGNOSTICS.items())
-    sections.append("<b>Railway usage errors</b>")
+    return "\n\n".join(sections)
+
+
+def _railway_errors_text():
+    sections = ["<b>Railway usage errors</b>"]
     sections.extend(f"<b>{code}</b>\n{description}" for code, description in RAILWAY_DIAGNOSTICS)
     return "\n\n".join(sections)
 
@@ -369,6 +373,7 @@ def _encoding_levels_text(store=None, chat_id=None):
     sections.append(
         f"<b>Gif LQ</b>\nLevel 5 settings · {gif_lq.max_dimension} px · "
         f"{gif_lq.target_kib_per_30_seconds} KiB/30 sec · silent MP4 · 1-Pass.")
+
     sections.append("<b>Passthrough</b>\nCopies the original video stream and converts audio to Opus 20 kbps.")
     return "\n\n".join(sections)
 
@@ -1123,9 +1128,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "help":
         target = parts[1] if len(parts) > 1 else ""
         if target == "errors":
-            await query.edit_message_text(_errors_text(), parse_mode=ParseMode.HTML,
-                                          reply_markup=InlineKeyboardMarkup([[
-                                              InlineKeyboardButton("Back", callback_data="help:back")]]))
+            await query.edit_message_text(
+                _processing_errors_text(), parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("Back", callback_data="help:back")]]))
+            await query.message.reply_text(
+                _railway_errors_text(), parse_mode=ParseMode.HTML)
         elif target == "levels":
             await query.edit_message_text(
                 _encoding_levels_text(store, chat_id), parse_mode=ParseMode.HTML,
