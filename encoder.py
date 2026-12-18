@@ -228,3 +228,33 @@ async def encode_profile(input_path, output_path, ffmpeg_path="ffmpeg",
     if result.has_audio != encode_audio:
         raise EncodingError("Output validation failed: audio stream does not match the selected mode.")
     return info, result, plan
+
+
+async def passthrough_video(input_path, output_path, ffmpeg_path="ffmpeg",
+                            ffprobe_path="ffprobe", audio_bitrate_kbps=20):
+    """Copy the original video stream unchanged and transcode only its audio to Opus."""
+    source = await probe_video(input_path, ffprobe_path)
+    output = Path(output_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        ffmpeg_path, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-i", input_path, "-map", "0:v:0", "-c:v", "copy",
+        "-map", "0:a:0?", "-c:a", "libopus", "-b:a", f"{int(audio_bitrate_kbps)}k",
+        "-vbr", "off", "-application", "audio", "-tag:a", "Opus",
+        "-map_metadata", "0", "-sn", "-dn", "-movflags", "+faststart",
+        "-metadata", "encoding_tool=AnyVid", "-f", "mp4", output_path,
+    ]
+    await _run_process(*command, timeout_seconds=1800, capture_stdout=False)
+    if not output.exists() or output.stat().st_size == 0:
+        raise EncodingError("FFmpeg finished but no passthrough output file was created.")
+    if output.stat().st_size > MAX_OUTPUT_BYTES:
+        raise EncodingError("The passthrough output exceeds the 48 MB limit for Telegram delivery.")
+    result = await probe_video(output_path, ffprobe_path)
+    if (result.width, result.height, result.video_codec) != (source.width, source.height, source.video_codec):
+        raise EncodingError("Passthrough validation failed: the video stream was changed.")
+    if source.has_audio and (not result.has_audio or result.audio_codec != "opus"):
+        raise EncodingError("Passthrough validation failed: audio was not converted to Opus.")
+    if not source.has_audio and result.has_audio:
+        raise EncodingError("Passthrough validation failed: an unexpected audio stream was added.")
+    plan = BitratePlan(0, source.video_bitrate_bps or 0, None, 1.0, False)
+    return source, result, plan
