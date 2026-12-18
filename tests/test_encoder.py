@@ -117,6 +117,7 @@ class ProfileEncodingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(max(output_info.width, output_info.height), 426)
                 self.assertEqual(output_info.audio_codec, "opus")
                 self.assertEqual(plan.video_bitrate_bps, 150000)
+                self.assertEqual(plan.used_two_pass, two_pass)
 
     async def test_two_pass_failure_retries_single_pass_with_same_encoder_settings(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -136,13 +137,14 @@ class ProfileEncodingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 return await original_run(*command, **kwargs)
 
             with patch("encoder._run_process", side_effect=fail_first_pass):
-                _, output_info, _ = await encode_profile(
+                _, output_info, plan = await encode_profile(
                     str(source), str(output), use_two_pass=True,
                     max_dimension=426, audio_bitrate_kbps=20,
                     video_codec="x264", video_bitrate_kbps=150,
                     preset="fast", include_audio=True)
             self.assertTrue(failed)
             self.assertEqual(output_info.video_codec, "h264")
+            self.assertFalse(plan.used_two_pass)
             self.assertTrue(any("-pass" in command for command in commands))
             self.assertTrue(any("-pass" not in command and "libx264" in command
                                 and "150k" in command and "fast" in command
