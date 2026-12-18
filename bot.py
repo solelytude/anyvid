@@ -1504,19 +1504,23 @@ async def post_init(application: Application):
     # during encoding is restarted from the original Telegram file.
     for row in USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing")):
         token = row["token"]
-        profile_id = (row["selected_profile_id"] if row["selected_profile_id"] is not None
-                      else USER_STORE.get_default_profile(row["chat_id"]))
+        if row["selected_profile_id"] is None:
+            profile_id, include_audio, display_name = _default_profile_choice(
+                USER_STORE, row["chat_id"])
+        else:
+            profile_id = row["selected_profile_id"]
+            include_audio = bool(row["include_audio"])
+            display_name = row["display_name"] or _profile_display_name(profile_id)
         if _resolve_profile(USER_STORE, row["chat_id"], profile_id) is None:
             profile_id = DEFAULT_PROFILE_ID
+            include_audio = True
+            display_name = _profile_display_name(profile_id)
         if row["state"] in {"intake", "processing", "waiting_selection"}:
             USER_STORE.update_video_job(
                 token, state="queued", selected_profile_id=profile_id,
-                include_audio=bool(row["include_audio"]),
-                display_name=row["display_name"] or _profile_display_name(profile_id))
+                include_audio=include_audio, display_name=display_name)
         selection = asyncio.get_running_loop().create_future()
-        selection.set_result((
-            profile_id, bool(row["include_audio"]),
-            row["display_name"] or _profile_display_name(profile_id)))
+        selection.set_result((profile_id, include_audio, display_name))
         original = StoredTelegramMessage(
             application.bot, row["chat_id"], row["original_message_id"])
         status = (StoredStatusMessage(application.bot, row["chat_id"], row["status_message_id"])
@@ -1529,15 +1533,16 @@ async def post_init(application: Application):
                 ]
                 await status.edit_text(
                     _status_text("waiting", row["file_size"], len(same_owner_pending) > 1),
-                    parse_mode=ParseMode.HTML)
-                await status.edit_reply_markup(reply_markup=None)
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=_cancel_keyboard(token))
             except TelegramError:
                 logger.warning("Could not refresh a recovered queue status message.")
         job = VideoJob(
             token=token, chat_id=row["chat_id"], user_id=row["user_id"],
             file_id=row["file_id"], original_message=original,
             status_message=status, selection=selection,
-            default_profile_id=profile_id, file_size=row["file_size"])
+            default_profile_id=profile_id, file_size=row["file_size"],
+            default_include_audio=include_audio, default_display_name=display_name)
         application.bot_data["video_queue"].put_nowait(job)
 
     application.create_task(video_queue_worker(application))
