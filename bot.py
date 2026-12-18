@@ -20,7 +20,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, filters)
 
 from encoder import EncodingError, encode_profile
-from profiles import DEFAULT_PROFILE_ID, PROFILES
+from profiles import CUSTOM_PROFILE_ID, DEFAULT_PROFILE_ID, EncodingProfile, PROFILES
 from storage import SettingsStore
 
 load_dotenv()
@@ -108,6 +108,81 @@ async def _deny_access(update):
     elif update.callback_query:
         await update.callback_query.answer("Access denied.", show_alert=True)
 
+CUSTOM_LEVEL_ROWS = {
+    "codec": ("Encoder", [("x264", "x264"), ("x265", "x265")]),
+    "bitrate": ("Video bitrate", [("150", "~150 kbps"), ("200", "~200 kbps"), ("270", "~270 kbps"), ("350", "~350 kbps")]),
+    "resolution": ("Resolution", [("240", "240p"), ("360", "360p"), ("480", "480p"), ("540", "540p"), ("720", "720p")]),
+    "audio": ("Audio bitrate", [("20", "Opus 20 kbps"), ("40", "Opus 40 kbps")]),
+    "preset": ("Preset", [("fast", "Fast"), ("medium", "Medium"), ("slow", "Slow"), ("slower", "Slower"), ("placebo", "Placebo")]),
+    "passes": ("Encoding passes", [("1", "1-Pass"), ("2", "2-Pass")]),
+}
+CUSTOM_LEVEL_DEFAULTS = {
+    "codec": "x264", "bitrate": "200", "resolution": "360",
+    "audio": "20", "preset": "medium", "passes": "1",
+}
+CUSTOM_DIMENSIONS = {"240": 426, "360": 640, "480": 854, "540": 960, "720": 1280}
+
+
+def _profile_display_name(profile_id):
+    return "0 Custom" if profile_id == CUSTOM_PROFILE_ID else f"Compression Level: {6 - profile_id}"
+
+
+def _resolve_profile(store, chat_id, profile_id):
+    if profile_id == CUSTOM_PROFILE_ID:
+        config = store.get_custom_profile(chat_id)
+        if not config:
+            return None
+        try:
+            resolution = str(config["resolution"])
+            codec = str(config["codec"])
+            bitrate = int(config["bitrate"])
+            audio = int(config["audio"])
+            preset = str(config["preset"])
+            use_two_pass = bool(config["two_pass"])
+            if resolution not in CUSTOM_DIMENSIONS or codec not in {"x264", "x265"}:
+                return None
+            if bitrate not in {150, 200, 270, 350} or audio not in {20, 40}:
+                return None
+            if preset not in {"fast", "medium", "slow", "slower", "placebo"}:
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None
+        return EncodingProfile(
+            CUSTOM_PROFILE_ID, "0 Custom",
+            f"{codec} · {bitrate} kbps · {resolution}p · {preset}",
+            CUSTOM_DIMENSIONS[resolution], audio, 0, use_two_pass,
+            video_codec=codec, video_bitrate_kbps=bitrate, preset=preset)
+    return PROFILES.get(profile_id)
+
+
+def _custom_row_text(row, config):
+    title, options = CUSTOM_LEVEL_ROWS[row]
+    selected = dict(options).get(config[row], config[row])
+    return f"{title}: {selected}"
+
+
+def _custom_row_keyboard(token, row, selected):
+    _, options = CUSTOM_LEVEL_ROWS[row]
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            (f"✓ {label}" if value == selected else label),
+            callback_data=f"cl:{token}:{row}:{value}")
+        for value, label in options
+    ]])
+
+
+def _custom_profile_summary(config):
+    return (
+        "Custom level saved.\n\n"
+        f"Encoder: {config['codec']}\n"
+        f"Video bitrate: ~{config['bitrate']} kbps\n"
+        f"Resolution: {config['resolution']}p\n"
+        f"Audio: Opus {config['audio']} kbps\n"
+        f"Preset: {config['preset'].title()}\n"
+        f"Passes: {'2-Pass' if config['two_pass'] else '1-Pass'}"
+    )
+
+
 def profile_keyboard():
     return InlineKeyboardMarkup([[
         InlineKeyboardButton(f"Level {6 - profile_id}", callback_data=f"default:{profile_id}")
@@ -124,6 +199,7 @@ def video_keyboard(token):
         [
             InlineKeyboardButton("Gif LQ", callback_data=f"gif:{token}:lq"),
             InlineKeyboardButton("Gif MQ", callback_data=f"gif:{token}:mq"),
+            InlineKeyboardButton("0 Custom", callback_data=f"enc:{token}:0"),
         ],
     ])
 
@@ -202,7 +278,35 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
     if not _is_authorized(update):
         await _deny_access(update)
         return
-    await update.effective_message.reply_text("Custom compression levels are not available yet.")
+
+    previous = context.user_data.get("custom_level_editor")
+    if previous:
+        for message_id in previous.get("message_ids", {}).values():
+            try:
+                await context.bot.edit_message_reply_markup(
+                    chat_id=update.effective_chat.id, message_id=message_id,
+                    reply_markup=None)
+            except TelegramError:
+                pass
+
+    token = uuid.uuid4().hex[:8]
+    config = dict(CUSTOM_LEVEL_DEFAULTS)
+    config["two_pass"] = False
+    session = {"token": token, "config": config, "message_ids": {}}
+    context.user_data["custom_level_editor"] = session
+
+    for row in CUSTOM_LEVEL_ROWS:
+        message = await update.effective_message.reply_text(
+            _custom_row_text(row, config),
+            reply_markup=_custom_row_keyboard(token, row, config[row]))
+        session["message_ids"][row] = message.message_id
+
+    save_message = await update.effective_message.reply_text(
+        "Save this custom encoding level when all settings are ready:",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("💾 Save", callback_data=f"cls:{token}")
+        ]]))
+    session["save_message_id"] = save_message.message_id
 
 
 async def show_default_compression(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -277,8 +381,7 @@ async def _fetch_railway_usage():
         else:
             code = "RAILWAY_QUERY_FAILED"
         raise RailwayUsageError(
-            f"{code} (exit code {process.returncode})", detail)
-    try:
+            f"{code} (exit code {process.returncode})", detail)    try:
         data = json.loads(stdout.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RailwayUsageError("RAILWAY_BAD_RESPONSE") from exc
@@ -345,7 +448,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         level_comments = context.application.bot_data.setdefault("level_comments", {})
         key = (update.effective_chat.id, update.effective_user.id)
         profile_id = parse_level_comment(raw_value)
-        if profile_id:
+        if profile_id is not None:
             level_comments[key] = (update.effective_message.message_id, profile_id)
         else:
             level_comments.pop(key, None)
@@ -410,6 +513,8 @@ async def monthly_usage(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def parse_level_comment(text):
     value = (text or "").strip()
+    if value == "0":
+        return CUSTOM_PROFILE_ID
     if value in {"1", "2", "3", "4", "5"}:
         return 6 - int(value)
     return None
@@ -447,8 +552,7 @@ class StoredTelegramMessage:
 
 
 class StoredStatusMessage:
-    def __init__(self, bot, chat_id, message_id):
-        self.bot = bot
+    def __init__(self, bot, chat_id, message_id):        self.bot = bot
         self.chat_id = int(chat_id)
         self.message_id = int(message_id)
 
@@ -569,15 +673,18 @@ async def _flush_video_intake(application, generation):
 
                 message = entry["message"]
                 comment_profile_id = persisted.get("selected_profile_id")
-                auto_profile_id = comment_profile_id or (default_profile if is_album_batch else None)
-                if auto_profile_id:
+                auto_profile_id = (comment_profile_id if comment_profile_id is not None
+                                   else (default_profile if is_album_batch else None))
+                if auto_profile_id == CUSTOM_PROFILE_ID and not application.bot_data["store"].get_custom_profile(entry["chat_id"]):
+                    auto_profile_id = default_profile
+                if auto_profile_id is not None:
                     status = await _safe_reply(
                         message, _status_text("waiting", entry["file_size"], _has_multiple_jobs_for_owner(entry["chat_id"], entry["user_id"])),
                         parse_mode=ParseMode.HTML)
                     selection = asyncio.get_running_loop().create_future()
                     selection.set_result((
                         auto_profile_id, True,
-                        f"Compression Level: {6 - auto_profile_id}"))
+                        _profile_display_name(auto_profile_id)))
                 else:
                     file_size = entry["file_size"]
                     size_text = _mb(file_size) if file_size else "Unknown"
@@ -595,21 +702,20 @@ async def _flush_video_intake(application, generation):
                     original_message=message, status_message=status,
                     selection=selection, default_profile_id=default_profile,
                     file_size=entry["file_size"])
-                if not auto_profile_id:
+                if auto_profile_id is None:
                     pending_videos[job.token] = job
-                deadline = time.time() + 7 if not auto_profile_id else None
+                deadline = time.time() + 7 if auto_profile_id is None else None
                 application.bot_data["store"].update_video_job(
                     job.token,
                     status_message_id=status.message_id if status else None,
-                    state="waiting_selection" if not auto_profile_id else "queued",
+                    state="waiting_selection" if auto_profile_id is None else "queued",
                     selected_profile_id=auto_profile_id,
                     include_audio=True,
-                    display_name=f"Compression Level: {6 - auto_profile_id}" if auto_profile_id else None,
+                    display_name=_profile_display_name(auto_profile_id) if auto_profile_id is not None else None,
                     menu_deadline=deadline)
                 application.bot_data["video_queue"].put_nowait(job)
                 queued = True
-
-                if not auto_profile_id:
+                if auto_profile_id is None:
                     try:
                         application.create_task(_expire_video_menu(job, application))
                     except Exception:
@@ -703,7 +809,11 @@ async def video_queue_worker(application):
                         pass
                 store.delete_video_job(job.token)
                 continue
-            profile = PROFILES.get(profile_id, PROFILES[DEFAULT_PROFILE_ID])
+            profile = _resolve_profile(store, job.chat_id, profile_id)
+            if profile is None:
+                profile_id = DEFAULT_PROFILE_ID
+                profile = PROFILES[DEFAULT_PROFILE_ID]
+                display_name = _profile_display_name(profile_id)
             pending_videos.pop(job.token, None)
             store.update_video_job(job.token, state="processing")
             task = asyncio.create_task(process_video(
@@ -757,8 +867,7 @@ async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
     queued_job = pending_videos.pop(target["token"], None)
     if queued_job and not queued_job.selection.done():
         queued_job.selection.set_result((queued_job.default_profile_id, True,
-                                         f"Compression Level: {6 - queued_job.default_profile_id}"))
-    await update.effective_message.reply_text("❌ Queued video cancelled.")
+                                         f"Compression Level: {6 - queued_job.default_profile_id}"))    await update.effective_message.reply_text("❌ Queued video cancelled.")
 
 
 
@@ -816,6 +925,40 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action = parts[0]
     chat_id = update.effective_chat.id
     store = context.application.bot_data["store"]
+    if action in {"cl", "cls"}:
+        session = context.user_data.get("custom_level_editor")
+        if not session or len(parts) < 2 or parts[1] != session.get("token"):
+            await query.answer("This custom-level editor has expired.", show_alert=True)
+            return
+        if action == "cl":
+            if len(parts) != 4:
+                return
+            row, value = parts[2], parts[3]
+            if row not in CUSTOM_LEVEL_ROWS or value not in dict(CUSTOM_LEVEL_ROWS[row][1]):
+                return
+            if session["message_ids"].get(row) != query.message.message_id:
+                await query.answer("This setting message is no longer active.", show_alert=True)
+                return
+            session["config"][row] = value
+            await query.edit_message_text(
+                _custom_row_text(row, session["config"]),
+                reply_markup=_custom_row_keyboard(session["token"], row, value))
+            return
+        if query.message.message_id != session.get("save_message_id"):
+            await query.answer("This save button is no longer active.", show_alert=True)
+            return
+        config = dict(session["config"])
+        config["two_pass"] = config.pop("passes") == "2"
+        store.save_custom_profile(chat_id, config)
+        await query.edit_message_text(_custom_profile_summary(config))
+        for message_id in session["message_ids"].values():
+            try:
+                await context.bot.edit_message_reply_markup(
+                    chat_id=chat_id, message_id=message_id, reply_markup=None)
+            except TelegramError:
+                logger.warning("Could not close a custom-level setting row after saving.")
+        context.user_data.pop("custom_level_editor", None)
+        return
     if action == "users":
         if not _is_admin(update):
             await query.edit_message_text("Administrator only.")
@@ -897,8 +1040,7 @@ def _safe_error_text(exc):
         BOT_TOKEN,
         os.getenv("RAILWAY_API_TOKEN", "").strip(),
         os.getenv("RAILWAY_TOKEN", "").strip(),
-    ):
-        if secret:
+    ):        if secret:
             message = message.replace(secret, "[REDACTED]")
     return message[:700]
 
@@ -943,7 +1085,10 @@ async def process_video(pending, profile, status_message,
                     use_two_pass=profile.use_two_pass,
                     max_dimension=profile.max_dimension,
                     audio_bitrate_kbps=profile.audio_bitrate_kbps,
-                    include_audio=include_audio)
+                    include_audio=include_audio,
+                    video_codec=profile.video_codec,
+                    video_bitrate_kbps=profile.video_bitrate_kbps,
+                    preset=profile.preset)
                 stage = "upload"
                 if status_message:
                     try:
@@ -1024,18 +1169,19 @@ async def post_init(application: Application):
     # during encoding is restarted from the original Telegram file.
     for row in USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing")):
         token = row["token"]
-        profile_id = row["selected_profile_id"] or USER_STORE.get_default_profile(row["chat_id"])
-        if profile_id not in PROFILES:
+        profile_id = (row["selected_profile_id"] if row["selected_profile_id"] is not None
+                      else USER_STORE.get_default_profile(row["chat_id"]))
+        if _resolve_profile(USER_STORE, row["chat_id"], profile_id) is None:
             profile_id = DEFAULT_PROFILE_ID
         if row["state"] in {"intake", "processing", "waiting_selection"}:
             USER_STORE.update_video_job(
                 token, state="queued", selected_profile_id=profile_id,
                 include_audio=bool(row["include_audio"]),
-                display_name=row["display_name"] or f"Compression Level: {6 - profile_id}")
+                display_name=row["display_name"] or _profile_display_name(profile_id))
         selection = asyncio.get_running_loop().create_future()
         selection.set_result((
             profile_id, bool(row["include_audio"]),
-            row["display_name"] or f"Compression Level: {6 - profile_id}"))
+            row["display_name"] or _profile_display_name(profile_id)))
         original = StoredTelegramMessage(
             application.bot, row["chat_id"], row["original_message_id"])
         status = (StoredStatusMessage(application.bot, row["chat_id"], row["status_message_id"])
