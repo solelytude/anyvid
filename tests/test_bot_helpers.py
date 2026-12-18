@@ -1,7 +1,9 @@
 import unittest
 
-from bot import (CUSTOM_LEVEL_ROWS, _caption, _custom_editor_keyboard, _custom_row_text, _profile_display_name,
-                 _resolve_profile, _status_text, profile_keyboard, parse_level_comment, video_keyboard)
+from bot import (CUSTOM_LEVEL_ROWS, LEVEL_EDITOR_ROWS, _caption, _custom_editor_keyboard,
+                 _custom_row_text, _level_editor_keyboard, _options_keyboard, _help_keyboard,
+                 _profile_display_name, _resolve_profile, _status_text, profile_keyboard,
+                 parse_level_comment, video_keyboard)
 from encoder import VideoInfo
 from profiles import EncodingProfile
 from storage import SettingsStore
@@ -38,6 +40,24 @@ class ForwardCommentLevelTests(unittest.TestCase):
         self.assertEqual(keyboard.inline_keyboard[-1][0].text, "💾 Save")
         self.assertTrue(all(button.callback_data for row in keyboard.inline_keyboard
                             for button in row))
+
+    def test_levels_editor_is_button_only_and_has_no_max_size_control(self):
+        self.assertNotIn("max_size", LEVEL_EDITOR_ROWS)
+        config = {
+            "codec": "x264", "bitrate": "auto", "resolution": "360",
+            "audio": "20", "preset": "medium", "passes": "1",
+            "max_size": "800",
+        }
+        keyboard = _level_editor_keyboard("abc", config)
+        self.assertEqual(keyboard.inline_keyboard[-1][0].text, "💾 Save Level")
+        self.assertTrue(all(button.callback_data for row in keyboard.inline_keyboard
+                            for button in row))
+        self.assertFalse(any("KiB" in button.text for row in keyboard.inline_keyboard
+                             for button in row))
+        option_labels = [button.text for row in _options_keyboard().inline_keyboard for button in row]
+        help_labels = [button.text for row in _help_keyboard().inline_keyboard for button in row]
+        self.assertIn("Levels Editor (Beta)", option_labels)
+        self.assertNotIn("Levels Editor (Beta)", help_labels)
 
     def test_non_level_comments_are_ignored(self):
         for value in ("", "6", "Level 4", "4.0", "please use 4", "/cancel"):
