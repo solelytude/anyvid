@@ -173,15 +173,18 @@ def _resolve_profile(store, chat_id, profile_id):
         audio = int(saved.get("audio", profile.audio_bitrate_kbps))
         preset = str(saved.get("preset", profile.preset))
         two_pass = str(saved.get("passes", "2" if profile.use_two_pass else "1")) == "2"
+        bitrate_value = str(saved.get("bitrate", "auto"))
+        video_bitrate = None if bitrate_value == "auto" else int(bitrate_value)
         dimensions = {"240": 426, "360": 640, "480": 854, "540": 960, "720": 1280}
         if (codec not in {"x264", "x265"} or max_size < 100 or max_size > 10000
                 or resolution not in dimensions or audio not in {20, 40}
-                or preset not in {"fast", "medium", "slow", "slower", "placebo"}):
+                or preset not in {"fast", "medium", "slow", "slower", "placebo"}
+                or (video_bitrate is not None and video_bitrate not in {135, 180, 243, 315, 400, 500})):
             return profile
         return replace(profile, description=f"{resolution}p · {max_size} KiB/30s · {codec}",
                        max_dimension=dimensions[resolution], audio_bitrate_kbps=audio,
                        target_kib_per_30_seconds=max_size, use_two_pass=two_pass,
-                       video_codec=codec, video_bitrate_kbps=None, preset=preset)
+                       video_codec=codec, video_bitrate_kbps=video_bitrate, preset=preset)
     except (TypeError, ValueError):
         return profile
 
@@ -349,7 +352,8 @@ def _encoding_levels_text(store=None, chat_id=None):
             f"<b>Level {6 - profile_id}</b>\n"
             f"Encoder: {profile.video_codec}\n"
             f"Resolution limit: {profile.max_dimension} px\n"
-            f"Video bitrate: Target-based (varies with duration and audio)\n"
+            (f"Video bitrate: {profile.video_bitrate_kbps} kbps\n" if profile.video_bitrate_kbps
+             else "Video bitrate: Target-based (varies with duration and audio)\n") +
             f"Max size target: {profile.target_kib_per_30_seconds} KiB / 30 sec\n"
             f"Audio: Opus {profile.audio_bitrate_kbps} kbps\n"
             f"Preset: {profile.preset.title()}\n"
@@ -389,6 +393,9 @@ LEVEL_EDITOR_ROWS = {
     "codec": [("x264", "x264"), ("x265", "x265")],
     "max_size": [("560", "560 KiB"), ("800", "800 KiB"), ("1200", "1,200 KiB"),
                  ("1800", "1,800 KiB"), ("2600", "2,600 KiB")],
+    "bitrate": [("auto", "Auto"), ("135", "135 kbps"), ("180", "180 kbps"),
+                ("243", "243 kbps"), ("315", "315 kbps"), ("400", "400 kbps"),
+                ("500", "500 kbps")],
     "resolution": [("240", "240p"), ("360", "360p"), ("480", "480p"),
                    ("540", "540p"), ("720", "720p")],
     "audio": [("20", "Opus 20"), ("40", "Opus 40")],
@@ -401,6 +408,7 @@ def _base_level_config(profile_id):
     profile = PROFILES[profile_id]
     resolution = {426: "240", 640: "360", 854: "480", 960: "540", 1280: "720"}.get(profile.max_dimension, "360")
     return {"codec": profile.video_codec, "max_size": str(profile.target_kib_per_30_seconds),
+            "bitrate": str(profile.video_bitrate_kbps or "auto"),
             "resolution": resolution, "audio": str(profile.audio_bitrate_kbps),
             "preset": profile.preset, "passes": "2" if profile.use_two_pass else "1"}
 
