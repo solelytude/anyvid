@@ -68,6 +68,22 @@ class CustomProfileResolutionTests(unittest.TestCase):
             self.assertTrue(profile.use_two_pass)
             store.close()
 
+    def test_predefined_level_override_is_applied(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = SettingsStore(f"{folder}/settings.sqlite3")
+            store.save_level_profile(123, 3, {
+                "codec": "x265", "max_size": "1800", "resolution": "720",
+                "audio": "40", "preset": "slower", "passes": "2",
+            })
+            profile = _resolve_profile(store, 123, 3)
+            self.assertEqual(profile.video_codec, "x265")
+            self.assertEqual(profile.max_dimension, 1280)
+            self.assertEqual(profile.target_kib_per_30_seconds, 1800)
+            self.assertEqual(profile.audio_bitrate_kbps, 40)
+            self.assertEqual(profile.preset, "slower")
+            self.assertTrue(profile.use_two_pass)
+            store.close()
+
     def test_custom_bitrate_labels_keep_original_names_but_values_are_reduced(self):
         options = dict(CUSTOM_LEVEL_ROWS["bitrate"][1])
         self.assertEqual(options, {
