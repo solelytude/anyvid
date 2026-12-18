@@ -190,7 +190,7 @@ def _resolve_profile(store, chat_id, profile_id):
         return profile
     try:
         codec = str(saved.get("codec", profile.video_codec))
-        max_size = int(saved.get("max_size", profile.target_kib_per_30_seconds))
+        max_size = profile.target_kib_per_30_seconds
         resolution = str(saved.get("resolution", "360"))
         audio = int(saved.get("audio", profile.audio_bitrate_kbps))
         preset = str(saved.get("preset", profile.preset))
@@ -427,7 +427,7 @@ LEVEL_EDITOR_ROWS = {
 def _base_level_config(profile_id):
     profile = PROFILES[profile_id]
     resolution = {426: "240", 640: "360", 854: "480", 960: "540", 1280: "720"}.get(profile.max_dimension, "360")
-    return {"codec": profile.video_codec, "max_size": str(profile.target_kib_per_30_seconds),
+    return {"codec": profile.video_codec,
             "bitrate": str(profile.video_bitrate_kbps or "auto"),
             "resolution": resolution, "audio": str(profile.audio_bitrate_kbps),
             "preset": profile.preset, "passes": "2" if profile.use_two_pass else "1"}
