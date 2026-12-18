@@ -1008,7 +1008,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
     elif profile_id not in PROFILES:
         profile_id = DEFAULT_PROFILE_ID
-    display_name = _profile_display_name(profile_id)
+    if action != "gif":
+        display_name = _profile_display_name(profile_id)
     job.selection.set_result((profile_id, include_audio, display_name))
     store.update_video_job(token, state="queued", selected_profile_id=profile_id,
                            include_audio=include_audio, display_name=display_name)
