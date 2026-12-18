@@ -160,7 +160,30 @@ def _resolve_profile(store, chat_id, profile_id):
             f"{codec} · {bitrate} kbps · {resolution}p · {preset}",
             CUSTOM_DIMENSIONS[resolution], audio, 0, use_two_pass,
             video_codec=codec, video_bitrate_kbps=bitrate, preset=preset)
-    return PROFILES.get(profile_id)
+    profile = PROFILES.get(profile_id)
+    if profile is None:
+        return None
+    saved = store.get_level_profile(chat_id, profile_id) if store else None
+    if not saved:
+        return profile
+    try:
+        codec = str(saved.get("codec", profile.video_codec))
+        max_size = int(saved.get("max_size", profile.target_kib_per_30_seconds))
+        resolution = str(saved.get("resolution", "360"))
+        audio = int(saved.get("audio", profile.audio_bitrate_kbps))
+        preset = str(saved.get("preset", profile.preset))
+        two_pass = str(saved.get("passes", "2" if profile.use_two_pass else "1")) == "2"
+        dimensions = {"240": 426, "360": 640, "480": 854, "540": 960, "720": 1280}
+        if (codec not in {"x264", "x265"} or max_size < 100 or max_size > 10000
+                or resolution not in dimensions or audio not in {20, 40}
+                or preset not in {"fast", "medium", "slow", "slower", "placebo"}):
+            return profile
+        return replace(profile, description=f"{resolution}p · {max_size} KiB/30s · {codec}",
+                       max_dimension=dimensions[resolution], audio_bitrate_kbps=audio,
+                       target_kib_per_30_seconds=max_size, use_two_pass=two_pass,
+                       video_codec=codec, video_bitrate_kbps=None, preset=preset)
+    except (TypeError, ValueError):
+        return profile
 
 
 def _custom_row_text(row, config):
@@ -183,7 +206,7 @@ def _custom_editor_keyboard(token, config):
 
 def _cancel_keyboard(token):
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("/cancel", callback_data=f"canceljob:{token}")
+        InlineKeyboardButton("Cancel", callback_data=f"canceljob:{token}")
     ]])
 
 
@@ -199,11 +222,18 @@ def _custom_profile_summary(config):
     )
 
 
-def profile_keyboard():
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton(f"Level {6 - profile_id}", callback_data=f"default:{profile_id}")
-        for profile_id in sorted(PROFILES, reverse=True)
-    ]])
+def profile_keyboard(current=None):
+    rows = [[InlineKeyboardButton(
+        ("✓ " if current == profile_id else "") + f"Level {6 - profile_id}",
+        callback_data=f"default:{profile_id}")
+        for profile_id in sorted(PROFILES, reverse=True)]]
+    rows.extend([
+        [InlineKeyboardButton(("✓ " if current == 0 else "") + "0 Custom", callback_data="default:0"),
+         InlineKeyboardButton(("✓ " if current == -3 else "") + "Gif MQ", callback_data="default:-3")],
+        [InlineKeyboardButton(("✓ " if current == -2 else "") + "Gif LQ", callback_data="default:-2"),
+         InlineKeyboardButton(("✓ " if current == -1 else "") + "Passthrough", callback_data="default:-1")],
+    ])
+    return InlineKeyboardMarkup(rows)
 
 def video_keyboard(token):
     levels = [
@@ -218,7 +248,7 @@ def video_keyboard(token):
             InlineKeyboardButton("Gif LQ", callback_data=f"gif:{token}:lq"),
             InlineKeyboardButton("0 (Custum)", callback_data=f"enc:{token}:0"),
         ],
-        [InlineKeyboardButton("/cancel", callback_data=f"canceljob:{token}")],
+        [InlineKeyboardButton("Cancel", callback_data=f"canceljob:{token}")],
     ])
 
 def _mb(size):
@@ -237,13 +267,16 @@ def _caption(profile, source, output, display_name=None, used_two_pass=None):
         method = " 1-pass (Forced)"
     else:
         method = " (2-pass)" if profile.use_two_pass else ""
-    lines = [
-        f"{display_name or profile.name}{method}",
-        f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
-        f"Video bitrate: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
+    lines = [f"{display_name or profile.name}{method}"]
+    if profile.profile_id != -1:
+        lines.extend([
+            f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
+            f"Video bitrate: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
+        ])
+    lines.extend([
         f"Audio: {_audio_description(source)} → {_audio_description(output)}",
         f"Size: {_mb(source.size_bytes)} → {_mb(output.size_bytes)}",
-    ]
+    ])
     return "<pre>" + "\n".join(lines) + "</pre>"
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -256,43 +289,132 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Use /options to view bot commands and /monthly for Railway resource usage.")
 
 
+def _options_keyboard(is_admin=False):
+    rows = [
+        [InlineKeyboardButton("Default Compression", callback_data="option:default")],
+        [InlineKeyboardButton("Custom Level", callback_data="option:custom")],
+        [InlineKeyboardButton("Help", callback_data="option:help")],
+    ]
+    if is_admin:
+        rows.insert(0, [InlineKeyboardButton("Manage Users", callback_data="option:users")])
+    return InlineKeyboardMarkup(rows)
+
+
 async def options_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
         return
-    lines = [
-        "/manage_users — Manage the authorized users (administrator only)",
-        "/default_compression — Set the default compression level for encoding videos",
-        "/custum_level — Define a custom compression level for encoding videos",
-        "/help — View possible errors and their causes",
-    ]
-    await update.effective_message.reply_text("AnyVid Options\n\n" + "\n".join(lines))
+    await update.effective_message.reply_text(
+        "AnyVid Options", reply_markup=_options_keyboard(_is_admin(update)))
+
+
+RAILWAY_DIAGNOSTICS = [
+    ("RAILWAY_AUTH_FAILED", "Railway rejected the API token. It may be invalid, expired, revoked, or missing workspace-level permission. Check the service's RAILWAY_API_TOKEN and its workspace access."),
+    ("RAILWAY_WORKSPACE_INVALID", "The configured workspace could not be found or accessed. Check RAILWAY_WORKSPACE_NAME and the token's workspace scope."),
+    ("RAILWAY_QUERY_FAILED", "The Railway CLI returned an error while requesting usage information. A temporary API issue, CLI incompatibility, or insufficient access rights may be responsible."),
+    ("RAILWAY_TIMEOUT", "Railway did not respond within the allowed time. Try /monthly again later."),
+    ("RAILWAY_BAD_RESPONSE", "Railway responded, but the returned data did not contain the fields AnyVid needs. The administrator should check the CLI version and logs."),
+    ("RAILWAY_AUTH_MISSING", "The RAILWAY_API_TOKEN environment variable is empty or missing. Add a workspace-capable API token to the Railway service variables and redeploy."),
+    ("RAILWAY_WORKSPACE_MISSING", "No Railway workspace name is configured. Set RAILWAY_WORKSPACE_NAME to the exact workspace name."),
+    ("RAILWAY_CLI_MISSING", "The Railway CLI executable could not be found in the running container. Check the deployment image and RAILWAY_CLI_PATH."),
+    ("RAILWAY_INTERNAL", "An unexpected error occurred while AnyVid was requesting or formatting Railway usage. Inspect the sanitized deployment logs."),
+]
+
+
+def _help_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Errors and Causes", callback_data="help:errors")],
+        [InlineKeyboardButton("Encoding Levels", callback_data="help:levels")],
+        [InlineKeyboardButton("Levels Editor (Beta)", callback_data="help:editor")],
+    ])
+
+
+def _errors_text():
+    sections = ["<b>Possible processing errors and causes</b>"]
+    sections.extend(f"<b>{code}</b>\n{description}" for code, description in DIAGNOSTICS.items())
+    sections.append("<b>Railway usage errors</b>")
+    sections.extend(f"<b>{code}</b>\n{description}" for code, description in RAILWAY_DIAGNOSTICS)
+    return "\n\n".join(sections)
+
+
+def _encoding_levels_text(store=None, chat_id=None):
+    sections = ["<b>Encoding Levels</b>"]
+    for profile_id in sorted(PROFILES):
+        profile = _resolve_profile(store, chat_id, profile_id)
+        sections.append(
+            f"<b>Level {6 - profile_id}</b>\n"
+            f"Encoder: {profile.video_codec}\n"
+            f"Resolution limit: {profile.max_dimension} px\n"
+            f"Video bitrate: Target-based (varies with duration and audio)\n"
+            f"Max size target: {profile.target_kib_per_30_seconds} KiB / 30 sec\n"
+            f"Audio: Opus {profile.audio_bitrate_kbps} kbps\n"
+            f"Preset: {profile.preset.title()}\n"
+            f"Encoding: {'2-Pass' if profile.use_two_pass else '1-Pass'}")
+    custom = _resolve_profile(store, chat_id, CUSTOM_PROFILE_ID) if store else None
+    if custom:
+        sections.append(
+            f"<b>0 Custom</b>\nEncoder: {custom.video_codec}\n"
+            f"Resolution limit: {custom.max_dimension} px\n"
+            f"Video bitrate: {custom.video_bitrate_kbps} kbps\n"
+            f"Audio: Opus {custom.audio_bitrate_kbps} kbps\n"
+            f"Preset: {custom.preset.title()}\n"
+            f"Encoding: {'2-Pass' if custom.use_two_pass else '1-Pass'}")
+    else:
+        sections.append("<b>0 Custom</b>\nNo custom profile has been saved yet.")
+    gif_mq = _resolve_profile(store, chat_id, 2)
+    gif_lq = _resolve_profile(store, chat_id, 1)
+    sections.append(
+        f"<b>Gif MQ</b>\nLevel 4 settings · {gif_mq.max_dimension} px · "
+        f"{gif_mq.target_kib_per_30_seconds} KiB/30 sec · silent MP4 · 1-Pass.")
+    sections.append(
+        f"<b>Gif LQ</b>\nLevel 5 settings · {gif_lq.max_dimension} px · "
+        f"{gif_lq.target_kib_per_30_seconds} KiB/30 sec · silent MP4 · 1-Pass.")
+    sections.append("<b>Passthrough</b>\nCopies the original video stream and converts audio to Opus 20 kbps.")
+    return "\n\n".join(sections)
 
 
 async def help_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
         return
-    processing_sections = ["<b>Possible processing errors and causes</b>"]
-    for code, description in DIAGNOSTICS.items():
-        processing_sections.append(f"<b>{code}</b>\n{description}")
-    await update.effective_message.reply_text(
-        "\n\n".join(processing_sections), parse_mode=ParseMode.HTML)
+    await update.effective_message.reply_text("Help", reply_markup=_help_keyboard())
 
-    railway_sections = ["<b>Railway usage errors</b>"]
-    railway_sections.extend([
-        "<b>RAILWAY_AUTH_FAILED</b>\nRailway rejected the API token. The token may be invalid, expired, revoked, or missing workspace-level permission. Check that the service uses a valid RAILWAY_API_TOKEN and that the token can access the selected workspace.",
-        "<b>RAILWAY_WORKSPACE_INVALID</b>\nThe configured workspace could not be found or accessed. The workspace name may be misspelled, may have changed, or the API token may not have permission to view it. Check RAILWAY_WORKSPACE_NAME and the token's workspace scope.",
-        "<b>RAILWAY_QUERY_FAILED</b>\nThe Railway CLI returned an error while requesting usage information. This may be caused by a temporary Railway API issue, a CLI incompatibility, or insufficient access rights. Check the deployment logs for the sanitized CLI response.",
-        "<b>RAILWAY_TIMEOUT</b>\nRailway did not respond within the allowed time. A temporary network interruption or slow Railway API response may be responsible. Try /monthly again later.",
-        "<b>RAILWAY_BAD_RESPONSE</b>\nRailway responded, but the returned data did not contain the fields AnyVid needs. This may indicate an API response change or an incompatible CLI version. The administrator should check the CLI version and logs.",
-        "<b>RAILWAY_AUTH_MISSING</b>\nThe RAILWAY_API_TOKEN environment variable is empty or missing. The Railway usage command requires a workspace-capable API token. Add the token to the Railway service variables and redeploy.",
-        "<b>RAILWAY_WORKSPACE_MISSING</b>\nNo Railway workspace name is configured. Set RAILWAY_WORKSPACE_NAME to the exact workspace name that the API token can access.",
-        "<b>RAILWAY_CLI_MISSING</b>\nThe Railway CLI executable could not be found in the running container. The deployment image may not include the CLI or RAILWAY_CLI_PATH may point to the wrong location.",
-        "<b>RAILWAY_INTERNAL</b>\nAn unexpected error occurred while AnyVid was requesting or formatting Railway usage. A temporary API, environment, or application issue may be responsible. The administrator should inspect the sanitized deployment logs.",
-    ])
-    await update.effective_message.reply_text(
-        "\n\n".join(railway_sections), parse_mode=ParseMode.HTML)
+
+LEVEL_EDITOR_ROWS = {
+    "codec": [("x264", "x264"), ("x265", "x265")],
+    "max_size": [("560", "560 KiB"), ("800", "800 KiB"), ("1200", "1,200 KiB"),
+                 ("1800", "1,800 KiB"), ("2600", "2,600 KiB")],
+    "resolution": [("240", "240p"), ("360", "360p"), ("480", "480p"),
+                   ("540", "540p"), ("720", "720p")],
+    "audio": [("20", "Opus 20"), ("40", "Opus 40")],
+    "preset": [(v, v.title()) for v in ("fast", "medium", "slow", "slower", "placebo")],
+    "passes": [("1", "1-Pass"), ("2", "2-Pass")],
+}
+
+
+def _base_level_config(profile_id):
+    profile = PROFILES[profile_id]
+    resolution = {426: "240", 640: "360", 854: "480", 960: "540", 1280: "720"}.get(profile.max_dimension, "360")
+    return {"codec": profile.video_codec, "max_size": str(profile.target_kib_per_30_seconds),
+            "resolution": resolution, "audio": str(profile.audio_bitrate_kbps),
+            "preset": profile.preset, "passes": "2" if profile.use_two_pass else "1"}
+
+
+def _level_editor_keyboard(token, config):
+    rows = [[InlineKeyboardButton(
+        ("✓ " if value == config[key] else "") + label,
+        callback_data=f"le:{token}:{key}:{value}") for value, label in options]
+        for key, options in LEVEL_EDITOR_ROWS.items()]
+    rows.append([InlineKeyboardButton("💾 Save Level", callback_data=f"les:{token}")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _show_levels_editor(query, context):
+    context.user_data.pop("levels_editor", None)
+    rows = [[InlineKeyboardButton(f"Level {6 - pid}", callback_data=f"lelevel:{pid}")]
+            for pid in sorted(PROFILES, reverse=True)]
+    await query.edit_message_text("Levels Editor (Beta)\nChoose a predefined level:",
+                                  reply_markup=InlineKeyboardMarkup(rows))
 
 
 async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -320,7 +442,7 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
         config["passes"] = "2" if saved.get("two_pass") else "1"
     config["two_pass"] = config["passes"] == "2"
     message = await update.effective_message.reply_text(
-        "\u2063", reply_markup=_custom_editor_keyboard(token, config))
+        "Generate a custom encoding profile:", reply_markup=_custom_editor_keyboard(token, config))
     context.user_data["custom_level_editor"] = {
         "token": token, "config": config, "message_id": message.message_id,
     }
@@ -333,10 +455,11 @@ async def show_default_compression(update: Update, context: ContextTypes.DEFAULT
     chat_id = update.effective_chat.id
     store = context.application.bot_data["store"]
     current = store.get_default_profile(chat_id)
-    current_profile = PROFILES.get(current, PROFILES[DEFAULT_PROFILE_ID])
+    current_name = {-1: "Passthrough", -2: "Gif LQ", -3: "Gif MQ", 0: "0 Custom"}.get(
+        current, PROFILES.get(current, PROFILES[DEFAULT_PROFILE_ID]).name)
     await update.effective_message.reply_text(
-        f"Current default: {current_profile.name}\nChoose your default encoding profile:",
-        reply_markup=profile_keyboard())
+        f"Current default: {current_name}\nChoose your default encoding profile:",
+        reply_markup=profile_keyboard(current))
 
 def _format_money(value):
     try:
@@ -588,11 +711,7 @@ class StoredStatusMessage:
 
 
 def _status_suffix(file_size=None, multiple=False, include_size=False):
-    size = f"\n\n<b>{_mb(file_size) if file_size else 'Unknown'}</b>" if include_size else ""
-    commands = "/cancel"
-    if multiple:
-        commands += "   /cancel_remainings   /cancel_all"
-    return size + "\n\n" + commands
+    return f"\n\n<b>{_mb(file_size) if file_size else 'Unknown'}</b>" if include_size else ""
 
 
 def _status_text(stage, file_size, multiple=False):
@@ -925,16 +1044,9 @@ async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(rows) == 1:
         await _cancel_video_job(context.application, chat_id, user_id, rows[0]["token"])
         return
-    if not rows:
-        return
-    choices = []
-    for row in rows:
-        label = (row.get("file_name") or "Video").rsplit("/", 1)[-1][:40]
-        choices.append([InlineKeyboardButton(
-            f"❌ {label}", callback_data=f"canceljob:{row['token']}")])
-    await context.application.bot.send_message(
-        chat_id=chat_id, text="Select the video to cancel:",
-        reply_markup=InlineKeyboardMarkup(choices))
+    # For multiple jobs, use the per-video Cancel buttons. Never show a chooser
+    # from the generic command because it cannot identify the intended video.
+    return
 
 
 
@@ -992,6 +1104,78 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action = parts[0]
     chat_id = update.effective_chat.id
     store = context.application.bot_data["store"]
+    if action == "option":
+        target = parts[1] if len(parts) > 1 else ""
+        if target == "default":
+            current = store.get_default_profile(chat_id)
+            current_name = {-1: "Passthrough", -2: "Gif LQ", -3: "Gif MQ", 0: "0 Custom"}.get(
+                current, PROFILES.get(current, PROFILES[DEFAULT_PROFILE_ID]).name)
+            await query.edit_message_text(
+                f"Current default: {current_name}\nChoose your default encoding profile:",
+                reply_markup=profile_keyboard(current))
+        elif target == "custom":
+            await custom_level_placeholder(update, context)
+        elif target == "help":
+            await query.edit_message_text("Help", reply_markup=_help_keyboard())
+        elif target == "users" and _is_admin(update):
+            await manage_users(update, context)
+        return
+    if action == "help":
+        target = parts[1] if len(parts) > 1 else ""
+        if target == "errors":
+            await query.edit_message_text(_errors_text(), parse_mode=ParseMode.HTML,
+                                          reply_markup=InlineKeyboardMarkup([[
+                                              InlineKeyboardButton("Back", callback_data="help:back")]]))
+        elif target == "levels":
+            await query.edit_message_text(
+                _encoding_levels_text(store, chat_id), parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("Back", callback_data="help:back")]]))
+        elif target == "editor":
+            await _show_levels_editor(query, context)
+        elif target == "back":
+            await query.edit_message_text("Help", reply_markup=_help_keyboard())
+        return
+    if action == "lelevel":
+        try:
+            profile_id = int(parts[1])
+        except (ValueError, IndexError):
+            return
+        if profile_id not in PROFILES:
+            return
+        token = uuid.uuid4().hex[:8]
+        config = store.get_level_profile(chat_id, profile_id) or _base_level_config(profile_id)
+        context.user_data["levels_editor"] = {
+            "token": token, "profile_id": profile_id, "config": dict(config),
+            "message_id": query.message.message_id,
+        }
+        await query.edit_message_text(
+            f"Levels Editor (Beta)\nLevel {6 - profile_id}\nSelect the settings:",
+            reply_markup=_level_editor_keyboard(token, config))
+        return
+    if action in {"le", "les"}:
+        session = context.user_data.get("levels_editor")
+        if (not session or len(parts) < 2 or parts[1] != session.get("token")
+                or query.message.message_id != session.get("message_id")):
+            await query.edit_message_text("This Levels Editor session has expired.")
+            return
+        if action == "le":
+            if len(parts) != 4:
+                return
+            key, value = parts[2], parts[3]
+            if key not in LEVEL_EDITOR_ROWS or value not in dict(LEVEL_EDITOR_ROWS[key]):
+                return
+            session["config"][key] = value
+            await query.edit_message_reply_markup(
+                reply_markup=_level_editor_keyboard(session["token"], session["config"]))
+            return
+        store.save_level_profile(chat_id, session["profile_id"], session["config"])
+        await query.edit_message_text(
+            f"Level {6 - session['profile_id']} settings saved.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("Back to Levels Editor", callback_data="help:editor")]]))
+        context.user_data.pop("levels_editor", None)
+        return
     if action in {"cl", "cls"}:
         session = context.user_data.get("custom_level_editor")
         if not session or len(parts) < 2 or parts[1] != session.get("token"):
@@ -1035,20 +1219,28 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             profile_id = int(parts[1])
         except (ValueError, IndexError):
             return
-        if profile_id not in PROFILES:
+        if profile_id not in PROFILES and profile_id not in {-1, -2, -3, 0}:
             await query.edit_message_text("This profile is not available.")
             return
+        if profile_id == CUSTOM_PROFILE_ID and not store.get_custom_profile(chat_id):
+            await query.edit_message_text("Save a custom profile first using /custum_level.")
+            return
         store.set_default_profile(chat_id, profile_id)
-        await query.edit_message_text(f"Default profile set to {PROFILES[profile_id].name}.")
+        profile_name = {-1: "Passthrough", -2: "Gif LQ", -3: "Gif MQ", 0: "0 Custom"}.get(profile_id)
+        if profile_name is None:
+            profile_name = PROFILES[profile_id].name
+        await query.edit_message_text(f"Default compression set to {profile_name}.")
         return
     if action == "canceljob":
         if len(parts) != 2:
             return
-        cancelled = await _cancel_video_job(
+        await _cancel_video_job(
             context.application, update.effective_chat.id,
             update.effective_user.id, parts[1])
-        if not cancelled:
+        try:
             await query.edit_message_reply_markup(reply_markup=None)
+        except TelegramError:
+            pass
         return
     if action not in {"enc", "use", "gif", "passthrough"}:
         return
@@ -1075,6 +1267,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except (ValueError, IndexError):
             return
         display_name = f"Compression Level: {6 - profile_id}"
+        if action == "use" and profile_id == -2:
+            profile_id, include_audio, display_name = 1, False, "Gif LQ"
+        elif action == "use" and profile_id == -3:
+            profile_id, include_audio, display_name = 2, False, "Gif MQ"
     if profile_id == -1:
         pass
     elif profile_id == CUSTOM_PROFILE_ID:
@@ -1083,7 +1279,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
     elif profile_id not in PROFILES:
         profile_id = DEFAULT_PROFILE_ID
-    if action not in {"gif", "passthrough"}:
+    if action not in {"gif", "passthrough"} and not (
+            action == "use" and display_name in {"Gif LQ", "Gif MQ"}):
         display_name = _profile_display_name(profile_id)
     job.selection.set_result((profile_id, include_audio, display_name))
     store.update_video_job(token, state="queued", selected_profile_id=profile_id,
@@ -1092,7 +1289,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.edit_message_text(
         _status_text("waiting", job.file_size, _has_multiple_jobs(context.application, job)),
         parse_mode=ParseMode.HTML, reply_markup=_cancel_keyboard(token))
-    await query.edit_message_reply_markup(reply_markup=None)
 
 def _classify_processing_error(exc, stage):
     if isinstance(exc, FileNotFoundError):
