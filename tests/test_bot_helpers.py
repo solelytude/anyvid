@@ -1,7 +1,7 @@
 import unittest
 
 from bot import (CUSTOM_LEVEL_ROWS, _caption, _custom_editor_keyboard, _custom_row_text, _profile_display_name,
-                 _resolve_profile, _status_text, _caption, profile_keyboard, parse_level_comment, video_keyboard)
+                 _resolve_profile, _status_text, profile_keyboard, parse_level_comment, video_keyboard)
 from encoder import VideoInfo
 from profiles import EncodingProfile
 from storage import SettingsStore
