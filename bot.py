@@ -321,7 +321,7 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
             reply_markup=_custom_row_keyboard(token, row, config[row]))
         session["message_ids"][row] = message.message_id
     save_message = await update.effective_message.reply_text(
-        "",
+        "💾 Save",
         reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("💾 Save", callback_data=f"cls:{token}")
         ]]))
