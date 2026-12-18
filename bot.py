@@ -331,10 +331,10 @@ def _help_keyboard():
 
 def _errors_text():
     sections = ["<b>Possible processing errors and causes</b>"]
-    sections.extend(f"<b>{code}</b>\\n{description}" for code, description in DIAGNOSTICS.items())
+    sections.extend(f"<b>{code}</b>\n{description}" for code, description in DIAGNOSTICS.items())
     sections.append("<b>Railway usage errors</b>")
-    sections.extend(f"<b>{code}</b>\\n{description}" for code, description in RAILWAY_DIAGNOSTICS)
-    return "\\n\\n".join(sections)
+    sections.extend(f"<b>{code}</b>\n{description}" for code, description in RAILWAY_DIAGNOSTICS)
+    return "\n\n".join(sections)
 
 
 def _encoding_levels_text(store=None, chat_id=None):
@@ -342,18 +342,18 @@ def _encoding_levels_text(store=None, chat_id=None):
     for profile_id in sorted(PROFILES):
         profile = _resolve_profile(store, chat_id, profile_id)
         sections.append(
-            f"<b>Level {6 - profile_id}</b>\\n"
-            f"Encoder: {profile.video_codec}\\n"
-            f"Resolution limit: {profile.max_dimension} px\\n"
-            f"Max size target: {profile.target_kib_per_30_seconds} KiB / 30 sec\\n"
-            f"Audio: Opus {profile.audio_bitrate_kbps} kbps\\n"
-            f"Preset: {profile.preset.title()}\\n"
+            f"<b>Level {6 - profile_id}</b>\n"
+            f"Encoder: {profile.video_codec}\n"
+            f"Resolution limit: {profile.max_dimension} px\n"
+            f"Max size target: {profile.target_kib_per_30_seconds} KiB / 30 sec\n"
+            f"Audio: Opus {profile.audio_bitrate_kbps} kbps\n"
+            f"Preset: {profile.preset.title()}\n"
             f"Encoding: {'2-Pass' if profile.use_two_pass else '1-Pass'}")
-    sections.append("<b>0 Custom</b>\\nUses the custom profile saved in /custum_level.")
-    sections.append("<b>Gif MQ</b>\\nLevel 4 settings · silent MP4 · 1-Pass.")
-    sections.append("<b>Gif LQ</b>\\nLevel 5 settings · silent MP4 · 1-Pass.")
-    sections.append("<b>Passthrough</b>\\nCopies the original video stream and converts audio to Opus 20 kbps.")
-    return "\\n\\n".join(sections)
+    sections.append("<b>0 Custom</b>\nUses the custom profile saved in /custum_level.")
+    sections.append("<b>Gif MQ</b>\nLevel 4 settings · silent MP4 · 1-Pass.")
+    sections.append("<b>Gif LQ</b>\nLevel 5 settings · silent MP4 · 1-Pass.")
+    sections.append("<b>Passthrough</b>\nCopies the original video stream and converts audio to Opus 20 kbps.")
+    return "\n\n".join(sections)
 
 
 async def help_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -396,7 +396,7 @@ async def _show_levels_editor(query, context):
     context.user_data.pop("levels_editor", None)
     rows = [[InlineKeyboardButton(f"Level {6 - pid}", callback_data=f"lelevel:{pid}")]
             for pid in sorted(PROFILES, reverse=True)]
-    await query.edit_message_text("Levels Editor (Beta)\\nChoose a predefined level:",
+    await query.edit_message_text("Levels Editor (Beta)\nChoose a predefined level:",
                                   reply_markup=InlineKeyboardMarkup(rows))
 
 
@@ -1094,6 +1094,78 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action = parts[0]
     chat_id = update.effective_chat.id
     store = context.application.bot_data["store"]
+    if action == "option":
+        target = parts[1] if len(parts) > 1 else ""
+        if target == "default":
+            current = store.get_default_profile(chat_id)
+            current_name = {-1: "Passthrough", -2: "Gif LQ", -3: "Gif MQ", 0: "0 Custom"}.get(
+                current, PROFILES.get(current, PROFILES[DEFAULT_PROFILE_ID]).name)
+            await query.edit_message_text(
+                f"Current default: {current_name}\nChoose your default encoding profile:",
+                reply_markup=profile_keyboard(current))
+        elif target == "custom":
+            await custom_level_placeholder(update, context)
+        elif target == "help":
+            await query.edit_message_text("Help", reply_markup=_help_keyboard())
+        elif target == "users" and _is_admin(update):
+            await manage_users(update, context)
+        return
+    if action == "help":
+        target = parts[1] if len(parts) > 1 else ""
+        if target == "errors":
+            await query.edit_message_text(_errors_text(), parse_mode=ParseMode.HTML,
+                                          reply_markup=InlineKeyboardMarkup([[
+                                              InlineKeyboardButton("Back", callback_data="help:back")]]))
+        elif target == "levels":
+            await query.edit_message_text(
+                _encoding_levels_text(store, chat_id), parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("Back", callback_data="help:back")]]))
+        elif target == "editor":
+            await _show_levels_editor(query, context)
+        elif target == "back":
+            await query.edit_message_text("Help", reply_markup=_help_keyboard())
+        return
+    if action == "lelevel":
+        try:
+            profile_id = int(parts[1])
+        except (ValueError, IndexError):
+            return
+        if profile_id not in PROFILES:
+            return
+        token = uuid.uuid4().hex[:8]
+        config = store.get_level_profile(chat_id, profile_id) or _base_level_config(profile_id)
+        context.user_data["levels_editor"] = {
+            "token": token, "profile_id": profile_id, "config": dict(config),
+            "message_id": query.message.message_id,
+        }
+        await query.edit_message_text(
+            f"Levels Editor (Beta)\nLevel {6 - profile_id}\nSelect the settings:",
+            reply_markup=_level_editor_keyboard(token, config))
+        return
+    if action in {"le", "les"}:
+        session = context.user_data.get("levels_editor")
+        if (not session or len(parts) < 2 or parts[1] != session.get("token")
+                or query.message.message_id != session.get("message_id")):
+            await query.edit_message_text("This Levels Editor session has expired.")
+            return
+        if action == "le":
+            if len(parts) != 4:
+                return
+            key, value = parts[2], parts[3]
+            if key not in LEVEL_EDITOR_ROWS or value not in dict(LEVEL_EDITOR_ROWS[key]):
+                return
+            session["config"][key] = value
+            await query.edit_message_reply_markup(
+                reply_markup=_level_editor_keyboard(session["token"], session["config"]))
+            return
+        store.save_level_profile(chat_id, session["profile_id"], session["config"])
+        await query.edit_message_text(
+            f"Level {6 - session['profile_id']} settings saved.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("Back to Levels Editor", callback_data="help:editor")]]))
+        context.user_data.pop("levels_editor", None)
+        return
     if action in {"cl", "cls"}:
         session = context.user_data.get("custom_level_editor")
         if not session or len(parts) < 2 or parts[1] != session.get("token"):
@@ -1137,11 +1209,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             profile_id = int(parts[1])
         except (ValueError, IndexError):
             return
-        if profile_id not in PROFILES:
+        if profile_id not in PROFILES and profile_id not in {-1, -2, -3, 0}:
             await query.edit_message_text("This profile is not available.")
             return
         store.set_default_profile(chat_id, profile_id)
-        await query.edit_message_text(f"Default profile set to {PROFILES[profile_id].name}.")
+        profile_name = {-1: "Passthrough", -2: "Gif LQ", -3: "Gif MQ", 0: "0 Custom"}.get(
+            profile_id, PROFILES[profile_id].name)
+        await query.edit_message_text(f"Default compression set to {profile_name}.")
         return
     if action == "canceljob":
         if len(parts) != 2:
@@ -1177,6 +1251,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except (ValueError, IndexError):
             return
         display_name = f"Compression Level: {6 - profile_id}"
+        if action == "use" and profile_id == -2:
+            profile_id, include_audio, display_name = 1, False, "Gif LQ"
+        elif action == "use" and profile_id == -3:
+            profile_id, include_audio, display_name = 2, False, "Gif MQ"
     if profile_id == -1:
         pass
     elif profile_id == CUSTOM_PROFILE_ID:
@@ -1185,7 +1263,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
     elif profile_id not in PROFILES:
         profile_id = DEFAULT_PROFILE_ID
-    if action not in {"gif", "passthrough"}:
+    if action not in {"gif", "passthrough"} and not (
+            action == "use" and display_name in {"Gif LQ", "Gif MQ"}):
         display_name = _profile_display_name(profile_id)
     job.selection.set_result((profile_id, include_audio, display_name))
     store.update_video_job(token, state="queued", selected_profile_id=profile_id,
