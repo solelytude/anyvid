@@ -283,7 +283,10 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
         return
     previous = context.user_data.get("custom_level_editor")
     if previous:
-        for message_id in previous.get("message_ids", {}).values():
+        old_message_ids = list(previous.get("message_ids", {}).values())
+        if previous.get("save_message_id"):
+            old_message_ids.append(previous["save_message_id"])
+        for message_id in old_message_ids:
             try:
                 await context.bot.edit_message_reply_markup(
                     chat_id=update.effective_chat.id, message_id=message_id,
