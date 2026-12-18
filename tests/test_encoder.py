@@ -7,7 +7,7 @@ import encoder
 from encoder import EncodingError
 from pathlib import Path
 
-from encoder import calculate_bitrate_plan, encode_profile, motion_multiplier, probe_video
+from encoder import calculate_bitrate_plan, encode_profile, motion_multiplier, passthrough_video, probe_video
 from profiles import DEFAULT_PROFILE_ID, PROFILE_1, PROFILE_2, PROFILE_3, PROFILE_4, PROFILE_5, PROFILES
 
 
@@ -149,6 +149,21 @@ class ProfileEncodingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any("-pass" not in command and "libx264" in command
                                 and "150k" in command and "fast" in command
                                 for command in commands))
+
+    async def test_passthrough_copies_video_and_converts_audio_to_opus(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = await self.create_test_video(folder)
+            output = folder / "passthrough.mp4"
+            source_info, output_info, plan = await passthrough_video(
+                str(source), str(output), audio_bitrate_kbps=20)
+            self.assertEqual(output_info.video_codec, source_info.video_codec)
+            self.assertEqual((output_info.width, output_info.height),
+                             (source_info.width, source_info.height))
+            self.assertEqual(output_info.audio_codec, "opus")
+            self.assertTrue(output_info.has_audio)
+            self.assertFalse(plan.used_two_pass)
+            self.assertGreater(output_info.size_bytes, 0)
 
     async def test_silent_mode_removes_audio_stream(self):
         with tempfile.TemporaryDirectory() as temp:
