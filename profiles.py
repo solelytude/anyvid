@@ -11,6 +11,9 @@ class EncodingProfile:
     audio_bitrate_kbps: int
     target_kib_per_30_seconds: int
     use_two_pass: bool
+    video_codec: str = "x264"
+    video_bitrate_kbps: int | None = None
+    preset: str = "medium"
 
 
 # The internal profile IDs are retained for saved defaults and backwards compatibility.
@@ -23,3 +26,7 @@ PROFILE_5 = EncodingProfile(5, "Level 1", "540p · Quality-focused", 960, 40, 26
 
 PROFILES = {p.profile_id: p for p in (PROFILE_1, PROFILE_2, PROFILE_3, PROFILE_4, PROFILE_5)}
 DEFAULT_PROFILE_ID = 2
+
+
+CUSTOM_PROFILE_ID = 0
+
