@@ -38,6 +38,7 @@ class BitratePlan:
     video_bitrate_bps: int
     motion_score: Optional[float]
     motion_multiplier: float
+    used_two_pass: Optional[bool] = None
 
 def motion_multiplier(score: Optional[float]) -> float:
     if score is None: return 1.0
@@ -196,9 +197,11 @@ async def encode_profile(input_path, output_path, ffmpeg_path="ffmpeg",
                              + output_options),
                            timeout_seconds=1800, capture_stdout=False)
 
+    actual_two_pass = False
     if use_two_pass:
         try:
             await run_two_pass()
+            actual_two_pass = True
         except EncodingError as exc:
             output.unlink(missing_ok=True)
             passlog_path = Path(passlog)
@@ -215,6 +218,8 @@ async def encode_profile(input_path, output_path, ffmpeg_path="ffmpeg",
     else:
         await run_single_pass()
 
+    plan = BitratePlan(plan.target_bytes, plan.video_bitrate_bps,
+                       plan.motion_score, plan.motion_multiplier, actual_two_pass)
     if not output.exists() or output.stat().st_size == 0:
         raise EncodingError("FFmpeg finished but no output file was created.")
     if output.stat().st_size > MAX_OUTPUT_BYTES:
