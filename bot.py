@@ -312,15 +312,15 @@ async def options_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 RAILWAY_DIAGNOSTICS = [
-    ("RAILWAY_AUTH_FAILED", "Railway rejected the API token. It may be invalid, expired, revoked, or missing workspace-level permission. Check the service's RAILWAY_API_TOKEN and its workspace access."),
-    ("RAILWAY_WORKSPACE_INVALID", "The configured workspace could not be found or accessed. Check RAILWAY_WORKSPACE_NAME and the token's workspace scope."),
-    ("RAILWAY_QUERY_FAILED", "The Railway CLI returned an error while requesting usage information. A temporary API issue, CLI incompatibility, or insufficient access rights may be responsible."),
-    ("RAILWAY_TIMEOUT", "Railway did not respond within the allowed time. Try /monthly again later."),
-    ("RAILWAY_BAD_RESPONSE", "Railway responded, but the returned data did not contain the fields AnyVid needs. The administrator should check the CLI version and logs."),
-    ("RAILWAY_AUTH_MISSING", "The RAILWAY_API_TOKEN environment variable is empty or missing. Add a workspace-capable API token to the Railway service variables and redeploy."),
-    ("RAILWAY_WORKSPACE_MISSING", "No Railway workspace name is configured. Set RAILWAY_WORKSPACE_NAME to the exact workspace name."),
-    ("RAILWAY_CLI_MISSING", "The Railway CLI executable could not be found in the running container. Check the deployment image and RAILWAY_CLI_PATH."),
-    ("RAILWAY_INTERNAL", "An unexpected error occurred while AnyVid was requesting or formatting Railway usage. Inspect the sanitized deployment logs."),
+    ("RAILWAY_AUTH_FAILED", "Railway rejected the API token. The token may be invalid, expired, revoked, or missing workspace-level permission. Check that the service uses a valid RAILWAY_API_TOKEN and that the token can access the selected workspace."),
+    ("RAILWAY_WORKSPACE_INVALID", "The configured workspace could not be found or accessed. The workspace name may be misspelled, may have changed, or the API token may not have permission to view it. Check RAILWAY_WORKSPACE_NAME and the token's workspace scope."),
+    ("RAILWAY_QUERY_FAILED", "The Railway CLI returned an error while requesting usage information. This may be caused by a temporary Railway API issue, a CLI incompatibility, or insufficient access rights. Check the deployment logs for the sanitized CLI response."),
+    ("RAILWAY_TIMEOUT", "Railway did not respond within the allowed time. A temporary network interruption or slow Railway API response may be responsible. Try /monthly again later."),
+    ("RAILWAY_BAD_RESPONSE", "Railway responded, but the returned data did not contain the fields AnyVid needs. This may indicate an API response change or an incompatible CLI version. The administrator should check the CLI version and logs."),
+    ("RAILWAY_AUTH_MISSING", "The RAILWAY_API_TOKEN environment variable is empty or missing. The Railway usage command requires a workspace-capable API token. Add the token to the Railway service variables and redeploy."),
+    ("RAILWAY_WORKSPACE_MISSING", "No Railway workspace name is configured. Set RAILWAY_WORKSPACE_NAME to the exact workspace name that the API token can access."),
+    ("RAILWAY_CLI_MISSING", "The Railway CLI executable could not be found in the running container. The deployment image may not include the CLI or RAILWAY_CLI_PATH may point to the wrong location."),
+    ("RAILWAY_INTERNAL", "An unexpected error occurred while AnyVid was requesting or formatting Railway usage. A temporary API, environment, or application issue may be responsible. The administrator should inspect the sanitized deployment logs."),
 ]
 
 
@@ -353,7 +353,7 @@ def _encoding_levels_text(store=None, chat_id=None):
             f"Encoder: {profile.video_codec}\n"
             f"Resolution limit: {profile.max_dimension} px\n"
             f"Video bitrate: {(str(profile.video_bitrate_kbps) + ' kbps') if profile.video_bitrate_kbps else 'Target-based (varies with duration and audio)'}\n"
-            f"Max size target: {profile.target_kib_per_30_seconds} KiB / 30 sec\n"
+            f"Max size target: {profile.target_kib_per_30_seconds} KiB / 30 sec (when bitrate is Auto)\n"
             f"Audio: Opus {profile.audio_bitrate_kbps} kbps\n"
             f"Preset: {profile.preset.title()}\n"
             f"Encoding: {'2-Pass' if profile.use_two_pass else '1-Pass'}")
@@ -1165,7 +1165,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "message_id": query.message.message_id,
         }
         await query.edit_message_text(
-            f"Levels Editor (Beta)\nLevel {6 - profile_id}\nSelect the settings:",
+            f"Levels Editor (Beta)\nLevel {6 - profile_id}\n"
+            "Fixed bitrate overrides the max-size target; choose Auto to use the target.\n"
+            "Select the settings:",
             reply_markup=_level_editor_keyboard(token, config))
         return
     if action in {"le", "les"}:
