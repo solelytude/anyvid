@@ -295,7 +295,14 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
                 pass
     token = uuid.uuid4().hex[:8]
     config = dict(CUSTOM_LEVEL_DEFAULTS)
-    config["two_pass"] = False
+    saved = context.application.bot_data["store"].get_custom_profile(update.effective_chat.id)
+    if saved:
+        for row in ("codec", "bitrate", "resolution", "audio", "preset"):
+            value = str(saved.get(row, config[row]))
+            if value in dict(CUSTOM_LEVEL_ROWS[row][1]):
+                config[row] = value
+        config["passes"] = "2" if saved.get("two_pass") else "1"
+    config["two_pass"] = config["passes"] == "2"
     session = {"token": token, "config": config, "message_ids": {}}
     context.user_data["custom_level_editor"] = session
     for row in CUSTOM_LEVEL_ROWS:
