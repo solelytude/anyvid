@@ -824,7 +824,9 @@ async def video_queue_worker(application):
                         pass
                 store.delete_video_job(job.token)
                 continue
-            profile = _resolve_profile(store, job.chat_id, profile_id)
+            profile = (EncodingProfile(-1, "Passthrough", "Video copy · Opus 20 kbps",
+                                       0, 20, 0, False)
+                       if profile_id == -1 else _resolve_profile(store, job.chat_id, profile_id))
             if profile is None:
                 profile_id = DEFAULT_PROFILE_ID
                 profile = PROFILES[DEFAULT_PROFILE_ID]
@@ -862,28 +864,48 @@ async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
         return
+    command_message = update.effective_message
+    replied = command_message.reply_to_message if command_message else None
+    if not replied:
+        await command_message.reply_text("Reply to the video you want to cancel with /cancel.")
+        return
+
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
     store = context.application.bot_data["store"]
-    token = context.args[0] if context.args else None
-    active = context.application.bot_data.get("active_job")
-    if active and active.chat_id == chat_id and active.user_id == user_id and (not token or token == active.token):
-        store.update_video_job(active.token, state="cancelled")
-        task = context.application.bot_data.get("active_task")
-        if task and not task.done():
-            task.cancel()
-        await update.effective_message.reply_text("❌ Current processing cancelled.")
-        return
-    rows = store.list_video_jobs(("intake", "queued", "waiting_selection"))
-    target = next((row for row in rows if row["chat_id"] == chat_id and row["user_id"] == user_id and (not token or row["token"] == token)), None)
+    states = ("intake", "queued", "waiting_selection", "processing")
+    target = next((
+        row for row in store.list_video_jobs(states)
+        if row["chat_id"] == chat_id
+        and row["user_id"] == user_id
+        and row["original_message_id"] == replied.message_id
+    ), None)
     if not target:
-        await update.effective_message.reply_text("There is no active or queued video to cancel.")
+        await command_message.reply_text("No active or queued AnyVid job was found for that video.")
         return
+
     store.update_video_job(target["token"], state="cancelled")
     queued_job = pending_videos.pop(target["token"], None)
     if queued_job and not queued_job.selection.done():
-        queued_job.selection.set_result((queued_job.default_profile_id, True,
-                                         f"Compression Level: {6 - queued_job.default_profile_id}"))
-    await update.effective_message.reply_text("❌ Queued video cancelled.")
+        queued_job.selection.set_result((
+            queued_job.default_profile_id, True,
+            _profile_display_name(queued_job.default_profile_id)))
+
+    active = context.application.bot_data.get("active_job")
+    task = context.application.bot_data.get("active_task")
+    if active and active.token == target["token"] and task and not task.done():
+        task.cancel()
+
+    status_id = target.get("status_message_id")
+    if status_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id, message_id=status_id, text="❌ Cancelled")
+        except TelegramError:
+            pass
+    await context.bot.send_message(
+        chat_id=chat_id, text="❌ Cancelled",
+        reply_parameters=ReplyParameters(message_id=target["original_message_id"])
+    )
 
 
 
