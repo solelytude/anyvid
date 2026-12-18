@@ -53,6 +53,18 @@ class UserAccessStoreTests(unittest.TestCase):
         self.assertTrue(self.store.is_allowed(1159022476))
 
 
+    def test_custom_profile_persists_per_chat(self):
+        config = {
+            "codec": "x265", "bitrate": "350", "resolution": "720",
+            "audio": "40", "preset": "placebo", "two_pass": True,
+        }
+        self.store.save_custom_profile(10, config)
+        self.assertEqual(self.store.get_custom_profile(10), config)
+        self.assertIsNone(self.store.get_custom_profile(11))
+        self.store.close()
+        self.store = SettingsStore(self.database, admin_user_ids={1159022476})
+        self.assertEqual(self.store.get_custom_profile(10), config)
+
     def test_video_queue_persists_across_database_reopen(self):
         self.store.add_video_job(
             token="job-1", chat_id=10, user_id=1159022476, file_id="telegram-file",
