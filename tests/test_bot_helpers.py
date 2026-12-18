@@ -64,7 +64,7 @@ class CustomProfileResolutionTests(unittest.TestCase):
         source = VideoInfo(3.0, 1280, 720, True, 100000, "h264", 500000, "aac", 64000)
         output = VideoInfo(3.0, 426, 240, True, 50000, "h264", 100000, "opus", 20000)
         caption = _caption(profile, source, output, "Compression Level: 5", used_two_pass=False)
-        self.assertTrue(caption.startswith("<pre>Compression Level: 5 (1-pass (Forced))"))
+        self.assertTrue(caption.startswith("<pre>Compression Level: 5 1-pass (Forced)"))
 
 if __name__ == "__main__":
     unittest.main()
