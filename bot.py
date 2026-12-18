@@ -278,7 +278,6 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
     if not _is_authorized(update):
         await _deny_access(update)
         return
-
     previous = context.user_data.get("custom_level_editor")
     if previous:
         for message_id in previous.get("message_ids", {}).values():
@@ -288,19 +287,16 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
                     reply_markup=None)
             except TelegramError:
                 pass
-
     token = uuid.uuid4().hex[:8]
     config = dict(CUSTOM_LEVEL_DEFAULTS)
     config["two_pass"] = False
     session = {"token": token, "config": config, "message_ids": {}}
     context.user_data["custom_level_editor"] = session
-
     for row in CUSTOM_LEVEL_ROWS:
         message = await update.effective_message.reply_text(
             _custom_row_text(row, config),
             reply_markup=_custom_row_keyboard(token, row, config[row]))
         session["message_ids"][row] = message.message_id
-
     save_message = await update.effective_message.reply_text(
         "Save this custom encoding level when all settings are ready:",
         reply_markup=InlineKeyboardMarkup([[
@@ -381,7 +377,8 @@ async def _fetch_railway_usage():
         else:
             code = "RAILWAY_QUERY_FAILED"
         raise RailwayUsageError(
-            f"{code} (exit code {process.returncode})", detail)    try:
+            f"{code} (exit code {process.returncode})", detail)
+    try:
         data = json.loads(stdout.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RailwayUsageError("RAILWAY_BAD_RESPONSE") from exc
@@ -552,7 +549,8 @@ class StoredTelegramMessage:
 
 
 class StoredStatusMessage:
-    def __init__(self, bot, chat_id, message_id):        self.bot = bot
+    def __init__(self, bot, chat_id, message_id):
+        self.bot = bot
         self.chat_id = int(chat_id)
         self.message_id = int(message_id)
 
@@ -715,6 +713,7 @@ async def _flush_video_intake(application, generation):
                     menu_deadline=deadline)
                 application.bot_data["video_queue"].put_nowait(job)
                 queued = True
+
                 if auto_profile_id is None:
                     try:
                         application.create_task(_expire_video_menu(job, application))
@@ -867,7 +866,8 @@ async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
     queued_job = pending_videos.pop(target["token"], None)
     if queued_job and not queued_job.selection.done():
         queued_job.selection.set_result((queued_job.default_profile_id, True,
-                                         f"Compression Level: {6 - queued_job.default_profile_id}"))    await update.effective_message.reply_text("❌ Queued video cancelled.")
+                                         f"Compression Level: {6 - queued_job.default_profile_id}"))
+    await update.effective_message.reply_text("❌ Queued video cancelled.")
 
 
 
@@ -928,7 +928,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action in {"cl", "cls"}:
         session = context.user_data.get("custom_level_editor")
         if not session or len(parts) < 2 or parts[1] != session.get("token"):
-            await query.answer("This custom-level editor has expired.", show_alert=True)
+            await query.edit_message_text("This custom-level editor has expired.")
             return
         if action == "cl":
             if len(parts) != 4:
@@ -937,7 +937,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if row not in CUSTOM_LEVEL_ROWS or value not in dict(CUSTOM_LEVEL_ROWS[row][1]):
                 return
             if session["message_ids"].get(row) != query.message.message_id:
-                await query.answer("This setting message is no longer active.", show_alert=True)
                 return
             session["config"][row] = value
             await query.edit_message_text(
@@ -945,7 +944,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=_custom_row_keyboard(session["token"], row, value))
             return
         if query.message.message_id != session.get("save_message_id"):
-            await query.answer("This save button is no longer active.", show_alert=True)
             return
         config = dict(session["config"])
         config["two_pass"] = config.pop("passes") == "2"
@@ -1004,9 +1002,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except (ValueError, IndexError):
             return
         display_name = f"Compression Level: {6 - profile_id}"
-    if profile_id not in PROFILES:
+    if profile_id == CUSTOM_PROFILE_ID:
+        if not store.get_custom_profile(chat_id):
+            await query.edit_message_text("No custom level has been saved yet. Use /custum_level first.")
+            return
+    elif profile_id not in PROFILES:
         profile_id = DEFAULT_PROFILE_ID
-        display_name = f"Compression Level: {6 - profile_id}"
+    display_name = _profile_display_name(profile_id)
     job.selection.set_result((profile_id, include_audio, display_name))
     store.update_video_job(token, state="queued", selected_profile_id=profile_id,
                            include_audio=include_audio, display_name=display_name)
@@ -1040,7 +1042,8 @@ def _safe_error_text(exc):
         BOT_TOKEN,
         os.getenv("RAILWAY_API_TOKEN", "").strip(),
         os.getenv("RAILWAY_TOKEN", "").strip(),
-    ):        if secret:
+    ):
+        if secret:
             message = message.replace(secret, "[REDACTED]")
     return message[:700]
 
