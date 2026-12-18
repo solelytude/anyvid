@@ -612,7 +612,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not raw_value.isdigit() or int(raw_value) <= 0:
         await update.effective_message.reply_text(
-            "Please send a valid numeric Telegram user ID, or /cancel.")
+            "Please send a valid numeric Telegram user ID.")
         return
     user_id = int(raw_value)
     store = context.application.bot_data["store"]
@@ -843,7 +843,7 @@ async def _flush_video_intake(application, generation):
                     name_text = Path(file_name).name if file_name else "Received video"
                     status = await _safe_reply(
                         message,
-                        f"{name_text}\nSize: {size_text}\n/cancel\nChoose the compression level:",
+                        f"{name_text}\nSize: {size_text}\nChoose the compression level:",
                         reply_markup=video_keyboard(entry["token"]))
                     selection = asyncio.get_running_loop().create_future()
 
@@ -1229,7 +1229,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["user_admin_action"] = operation
             label = "add" if operation == "add" else "remove"
             await query.edit_message_text(
-                f"Send the Telegram numeric user ID to {label}, or /cancel.")
+                f"Send the Telegram numeric user ID to {label}.")
         return
     if action == "default":
         try:
