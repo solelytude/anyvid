@@ -1,6 +1,10 @@
 import asyncio
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import encoder
+from encoder import EncodingError
 from pathlib import Path
 
 from encoder import calculate_bitrate_plan, encode_profile, motion_multiplier, probe_video
@@ -97,6 +101,52 @@ class ProfileEncodingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(output_info.audio_codec, "opus")
                 self.assertTrue(output_info.has_audio)
                 self.assertGreater(output_info.size_bytes, 0)
+
+    async def test_custom_x265_encoding_supports_selected_bitrate_preset_and_two_pass(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = await self.create_test_video(folder)
+            for two_pass in (False, True):
+                output = folder / f"custom-x265-{two_pass}.mp4"
+                _, output_info, plan = await encode_profile(
+                    str(source), str(output), use_two_pass=two_pass,
+                    max_dimension=426, audio_bitrate_kbps=40,
+                    video_codec="x265", video_bitrate_kbps=150,
+                    preset="fast", include_audio=True)
+                self.assertEqual(output_info.video_codec, "hevc")
+                self.assertLessEqual(max(output_info.width, output_info.height), 426)
+                self.assertEqual(output_info.audio_codec, "opus")
+                self.assertEqual(plan.video_bitrate_bps, 150000)
+
+    async def test_two_pass_failure_retries_single_pass_with_same_encoder_settings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = await self.create_test_video(folder)
+            output = folder / "fallback.mp4"
+            original_run = encoder._run_process
+            failed = False
+            commands = []
+
+            async def fail_first_pass(*command, **kwargs):
+                nonlocal failed
+                commands.append(tuple(str(part) for part in command))
+                if "-pass" in command and not failed:
+                    failed = True
+                    raise EncodingError("synthetic two-pass failure")
+                return await original_run(*command, **kwargs)
+
+            with patch("encoder._run_process", side_effect=fail_first_pass):
+                _, output_info, _ = await encode_profile(
+                    str(source), str(output), use_two_pass=True,
+                    max_dimension=426, audio_bitrate_kbps=20,
+                    video_codec="x264", video_bitrate_kbps=150,
+                    preset="fast", include_audio=True)
+            self.assertTrue(failed)
+            self.assertEqual(output_info.video_codec, "h264")
+            self.assertTrue(any("-pass" in command for command in commands))
+            self.assertTrue(any("-pass" not in command and "libx264" in command
+                                and "150k" in command and "fast" in command
+                                for command in commands))
 
     async def test_silent_mode_removes_audio_stream(self):
         with tempfile.TemporaryDirectory() as temp:
