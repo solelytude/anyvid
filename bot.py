@@ -318,6 +318,7 @@ def _options_keyboard(is_admin=False):
     rows = [
         [InlineKeyboardButton("Default Compression", callback_data="option:default")],
         [InlineKeyboardButton("Custom Level", callback_data="option:custom")],
+        [InlineKeyboardButton("Levels Editor (Beta)", callback_data="option:editor")],
         [InlineKeyboardButton("Help", callback_data="option:help")],
     ]
     if is_admin:
@@ -350,7 +351,6 @@ def _help_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("Errors and Causes", callback_data="help:errors")],
         [InlineKeyboardButton("Encoding Levels", callback_data="help:levels")],
-        [InlineKeyboardButton("Levels Editor (Beta)", callback_data="help:editor")],
     ])
 
 
@@ -413,8 +413,6 @@ async def help_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 LEVEL_EDITOR_ROWS = {
     "codec": [("x264", "x264"), ("x265", "x265")],
-    "max_size": [("560", "560 KiB"), ("800", "800 KiB"), ("1200", "1,200 KiB"),
-                 ("1800", "1,800 KiB"), ("2600", "2,600 KiB")],
     "bitrate": [("auto", "Auto"), ("135", "135 kbps"), ("180", "180 kbps"),
                 ("243", "243 kbps"), ("315", "315 kbps"), ("400", "400 kbps"),
                 ("500", "500 kbps")],
@@ -1165,6 +1163,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=profile_keyboard(current))
         elif target == "custom":
             await custom_level_placeholder(update, context)
+        elif target == "editor":
+            await _show_levels_editor(query, context)
         elif target == "help":
             await query.edit_message_text("Help", reply_markup=_help_keyboard())
         elif target == "users" and _is_admin(update):
@@ -1184,8 +1184,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 _encoding_levels_text(store, chat_id), parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("Back", callback_data="help:back")]]))
-        elif target == "editor":
-            await _show_levels_editor(query, context)
         elif target == "back":
             await query.edit_message_text("Help", reply_markup=_help_keyboard())
         return
@@ -1228,7 +1226,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             f"Level {6 - session['profile_id']} settings saved.",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("Back to Levels Editor", callback_data="help:editor")]]))
+                InlineKeyboardButton("Back to Levels Editor", callback_data="option:editor")]]))
         context.user_data.pop("levels_editor", None)
         return
     if action in {"cl", "cls"}:
