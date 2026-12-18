@@ -350,9 +350,25 @@ def _encoding_levels_text(store=None, chat_id=None):
             f"Audio: Opus {profile.audio_bitrate_kbps} kbps\n"
             f"Preset: {profile.preset.title()}\n"
             f"Encoding: {'2-Pass' if profile.use_two_pass else '1-Pass'}")
-    sections.append("<b>0 Custom</b>\nUses the custom profile saved in /custum_level.")
-    sections.append("<b>Gif MQ</b>\nLevel 4 settings · silent MP4 · 1-Pass.")
-    sections.append("<b>Gif LQ</b>\nLevel 5 settings · silent MP4 · 1-Pass.")
+    custom = _resolve_profile(store, chat_id, CUSTOM_PROFILE_ID) if store else None
+    if custom:
+        sections.append(
+            f"<b>0 Custom</b>\nEncoder: {custom.video_codec}\n"
+            f"Resolution limit: {custom.max_dimension} px\n"
+            f"Video bitrate: {custom.video_bitrate_kbps} kbps\n"
+            f"Audio: Opus {custom.audio_bitrate_kbps} kbps\n"
+            f"Preset: {custom.preset.title()}\n"
+            f"Encoding: {'2-Pass' if custom.use_two_pass else '1-Pass'}")
+    else:
+        sections.append("<b>0 Custom</b>\nNo custom profile has been saved yet.")
+    gif_mq = _resolve_profile(store, chat_id, 2)
+    gif_lq = _resolve_profile(store, chat_id, 1)
+    sections.append(
+        f"<b>Gif MQ</b>\nLevel 4 settings · {gif_mq.max_dimension} px · "
+        f"{gif_mq.target_kib_per_30_seconds} KiB/30 sec · silent MP4 · 1-Pass.")
+    sections.append(
+        f"<b>Gif LQ</b>\nLevel 5 settings · {gif_lq.max_dimension} px · "
+        f"{gif_lq.target_kib_per_30_seconds} KiB/30 sec · silent MP4 · 1-Pass.")
     sections.append("<b>Passthrough</b>\nCopies the original video stream and converts audio to Opus 20 kbps.")
     return "\n\n".join(sections)
 
@@ -1206,6 +1222,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if profile_id not in PROFILES and profile_id not in {-1, -2, -3, 0}:
             await query.edit_message_text("This profile is not available.")
             return
+        if profile_id == CUSTOM_PROFILE_ID and not store.get_custom_profile(chat_id):
+            await query.edit_message_text("Save a custom profile first using /custum_level.")
+            return
         store.set_default_profile(chat_id, profile_id)
         profile_name = {-1: "Passthrough", -2: "Gif LQ", -3: "Gif MQ", 0: "0 Custom"}.get(profile_id)
         if profile_name is None:
@@ -1215,11 +1234,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "canceljob":
         if len(parts) != 2:
             return
-        cancelled = await _cancel_video_job(
+        await _cancel_video_job(
             context.application, update.effective_chat.id,
             update.effective_user.id, parts[1])
-        if not cancelled:
+        try:
             await query.edit_message_reply_markup(reply_markup=None)
+        except TelegramError:
+            pass
         return
     if action not in {"enc", "use", "gif", "passthrough"}:
         return
