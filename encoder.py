@@ -1,6 +1,7 @@
 """FFmpeg-based encoding engine shared by AnyVid profiles."""
 import asyncio
 import json
+import logging
 import math
 import os
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ MIN_VIDEO_BITRATE_BPS = 45_000
 MAX_VIDEO_BITRATE_BPS = 2_500_000
 MAX_MOTION_ANALYSIS_SECONDS = 120
 MOTION_FRAME_SIZE = 96
+logger = logging.getLogger(__name__)
 
 class EncodingError(RuntimeError):
     """Raised when probing or encoding a video fails."""
@@ -147,35 +149,72 @@ async def encode_profile(input_path, output_path, ffmpeg_path="ffmpeg",
                          target_kib_per_30_seconds=DEFAULT_TARGET_KIB_PER_30_SECONDS,
                          use_two_pass=False, max_dimension=640,
                          audio_bitrate_kbps=DEFAULT_AUDIO_BITRATE_KBPS,
-                         include_audio=True):
+                         include_audio=True, video_codec="x264",
+                         video_bitrate_kbps=None, preset="medium"):
     info = await probe_video(input_path, ffprobe_path)
     score = await analyze_motion(input_path, ffmpeg_path, info.duration_seconds)
     encode_audio = bool(info.has_audio and include_audio)
-    plan = calculate_bitrate_plan(info.duration_seconds, encode_audio, score,
-                                  target_kib_per_30_seconds, audio_bitrate_kbps)
+    if video_bitrate_kbps is None:
+        plan = calculate_bitrate_plan(info.duration_seconds, encode_audio, score,
+                                      target_kib_per_30_seconds, audio_bitrate_kbps)
+    else:
+        plan = BitratePlan(0, int(video_bitrate_kbps) * 1000, score, 1.0)
+
+    codec_key = str(video_codec).lower()
+    codec_name = {"x264": "libx264", "x265": "libx265"}.get(codec_key)
+    if codec_name is None:
+        raise EncodingError(f"Unsupported video encoder: {video_codec}")
+    if preset not in {"fast", "medium", "slow", "slower", "placebo"}:
+        raise EncodingError(f"Unsupported encoding preset: {preset}")
+
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
-    passlog = str(output.with_suffix(".x264-pass"))
+    passlog = str(output.with_suffix(f".{codec_key}-pass"))
     video_kbps = max(45, int(math.ceil(plan.video_bitrate_bps / 1000)))
     scale = (f"scale=w='min({max_dimension},iw)':h='min({max_dimension},ih)':"
              "force_original_aspect_ratio=decrease:force_divisible_by=2")
     common = [ffmpeg_path, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-              "-i", input_path, "-map", "0:v:0", "-vf", scale, "-c:v", "libx264",
-              "-preset", "medium", "-b:v", f"{video_kbps}k", "-pix_fmt", "yuv420p",
+              "-i", input_path, "-map", "0:v:0", "-vf", scale, "-c:v", codec_name,
+              "-preset", preset, "-b:v", f"{video_kbps}k", "-pix_fmt", "yuv420p",
               "-threads", "0"]
     audio = (["-map", "0:a:0?", "-c:a", "libopus", "-b:a", f"{audio_bitrate_kbps}k",
               "-vbr", "off", "-application", "audio", "-tag:a", "Opus"]
              if encode_audio else ["-an"])
     output_options = ["-map_metadata", "0", "-sn", "-dn", "-movflags", "+faststart",
                       "-metadata", "encoding_tool=AnyVid", "-f", "mp4", output_path]
+
+    async def run_single_pass():
+        output.unlink(missing_ok=True)
+        await _run_process(*(common + audio + output_options),
+                           timeout_seconds=1800, capture_stdout=False)
+
+    async def run_two_pass():
+        await _run_process(*(common + ["-an", "-pass", "1", "-passlogfile", passlog,
+                                      "-f", "null", os.devnull]),
+                           timeout_seconds=1800, capture_stdout=False)
+        await _run_process(*(common + audio + ["-pass", "2", "-passlogfile", passlog]
+                             + output_options),
+                           timeout_seconds=1800, capture_stdout=False)
+
     if use_two_pass:
-        await _run_process(*common, "-an", "-pass", "1", "-passlogfile", passlog,
-                           "-f", "null", os.devnull, timeout_seconds=1800,
-                           capture_stdout=False)
-        command = common + audio + ["-pass", "2", "-passlogfile", passlog] + output_options
+        try:
+            await run_two_pass()
+        except EncodingError as exc:
+            output.unlink(missing_ok=True)
+            passlog_path = Path(passlog)
+            for artifact in passlog_path.parent.glob(passlog_path.name + "*"):
+                try:
+                    artifact.unlink()
+                except OSError:
+                    logger.warning("Could not remove temporary two-pass file: %s", artifact.name)
+            logger.warning(
+                "Two-pass %s encoding failed; retrying with single-pass using the same "
+                "codec, bitrate, resolution, audio and preset. FFmpeg error: %s",
+                codec_key, str(exc)[-2500:])
+            await run_single_pass()
     else:
-        command = common + audio + output_options
-    await _run_process(*command, timeout_seconds=1800, capture_stdout=False)
+        await run_single_pass()
+
     if not output.exists() or output.stat().st_size == 0:
         raise EncodingError("FFmpeg finished but no output file was created.")
     if output.stat().st_size > MAX_OUTPUT_BYTES:
