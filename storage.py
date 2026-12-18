@@ -1,5 +1,6 @@
 """SQLite persistence for chat preferences and the private-bot user allowlist."""
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -21,6 +22,14 @@ class SettingsStore:
                 added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        self._connection.execute("""
+            CREATE TABLE IF NOT EXISTS custom_profiles (
+                chat_id INTEGER PRIMARY KEY,
+                config_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
         self._connection.execute("""
             CREATE TABLE IF NOT EXISTS app_metadata (
                 key TEXT PRIMARY KEY,
@@ -93,6 +102,30 @@ class SettingsStore:
                 default_profile_id = excluded.default_profile_id
         """, (chat_id, profile_id))
         self._connection.commit()
+
+    def save_custom_profile(self, chat_id: int, config: dict) -> None:
+        payload = json.dumps(config, separators=(",", ":"), sort_keys=True)
+        self._connection.execute("""
+            INSERT INTO custom_profiles (chat_id, config_json)
+            VALUES (?, ?)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                config_json = excluded.config_json,
+                updated_at = CURRENT_TIMESTAMP
+        """, (int(chat_id), payload))
+        self._connection.commit()
+
+    def get_custom_profile(self, chat_id: int):
+        row = self._connection.execute(
+            "SELECT config_json FROM custom_profiles WHERE chat_id = ?",
+            (int(chat_id),),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            value = json.loads(row[0])
+        except (TypeError, json.JSONDecodeError):
+            return None
+        return value if isinstance(value, dict) else None
 
     def is_allowed(self, user_id: int) -> bool:
         row = self._connection.execute(
