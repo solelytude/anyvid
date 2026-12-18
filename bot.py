@@ -699,7 +699,8 @@ async def _flush_video_intake(application, generation):
                 if auto_profile_id is not None:
                     status = await _safe_reply(
                         message, _status_text("waiting", entry["file_size"], _has_multiple_jobs_for_owner(entry["chat_id"], entry["user_id"])),
-                        parse_mode=ParseMode.HTML)
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=_cancel_keyboard(entry["token"]))
                     selection = asyncio.get_running_loop().create_future()
                     selection.set_result((
                         auto_profile_id, True,
@@ -1001,7 +1002,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             row, value = parts[2], parts[3]
             if row not in CUSTOM_LEVEL_ROWS or value not in dict(CUSTOM_LEVEL_ROWS[row][1]):
                 return
-            if session["message_ids"].get(row) != query.message.message_id:
+            if session.get("message_id") != query.message.message_id:
                 return
             session["config"][row] = value
             await query.edit_message_reply_markup(
@@ -1045,10 +1046,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cancelled = await _cancel_video_job(
             context.application, update.effective_chat.id,
             update.effective_user.id, parts[1])
-        if cancelled:
-            await query.answer("Cancelled.")
-        else:
-            await query.answer("This video is no longer active.", show_alert=True)
+        if not cancelled:
+            await query.edit_message_reply_markup(reply_markup=None)
         return
     if action not in {"enc", "use", "gif", "passthrough"}:
         return
