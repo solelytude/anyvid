@@ -65,6 +65,18 @@ class UserAccessStoreTests(unittest.TestCase):
         self.store = SettingsStore(self.database, admin_user_ids={1159022476})
         self.assertEqual(self.store.get_custom_profile(10), config)
 
+    def test_predefined_level_overrides_persist_per_chat(self):
+        config = {
+            "codec": "x265", "max_size": "1200", "resolution": "480",
+            "audio": "40", "preset": "slow", "passes": "2",
+        }
+        self.store.save_level_profile(10, 3, config)
+        self.assertEqual(self.store.get_level_profile(10, 3), config)
+        self.assertIsNone(self.store.get_level_profile(11, 3))
+        self.store.close()
+        self.store = SettingsStore(self.database, admin_user_ids={1159022476})
+        self.assertEqual(self.store.get_level_profile(10, 3), config)
+
     def test_video_queue_persists_across_database_reopen(self):
         self.store.add_video_job(
             token="job-1", chat_id=10, user_id=1159022476, file_id="telegram-file",
