@@ -394,7 +394,8 @@ def _encoding_levels_text(store=None, chat_id=None):
     gif_lq = _resolve_profile(store, chat_id, 1)
     sections.append(
         f"<b>Gif MQ</b>\nLevel 4 settings · {gif_mq.max_dimension} px · "
-        f"{gif_mq.target_kib_per_30_seconds} KiB/30 sec · silent MP4 · 1-Pass.")
+        f"{gif_mq.target_kib_per_30_seconds} KiB/30 sec · silent MP4 · "
+        f"{'2-Pass' if gif_mq.use_two_pass else '1-Pass'}.")
     sections.append(
         f"<b>Gif LQ</b>\nLevel 5 settings · {gif_lq.max_dimension} px · "
         f"{gif_lq.target_kib_per_30_seconds} KiB/30 sec · silent MP4 · 1-Pass.")
@@ -858,6 +859,11 @@ async def _flush_video_intake(application, generation):
                     auto_profile_id = None
                     auto_include_audio = True
                     auto_display_name = None
+                if (auto_profile_id == CUSTOM_PROFILE_ID
+                        and not application.bot_data["store"].get_custom_profile(entry["chat_id"])):
+                    auto_profile_id = default_profile
+                    auto_include_audio = default_include_audio
+                    auto_display_name = default_display_name
                 if auto_profile_id is not None:
                     status = await _safe_reply(
                         message, _status_text("waiting", entry["file_size"], _has_multiple_jobs_for_owner(entry["chat_id"], entry["user_id"])),
