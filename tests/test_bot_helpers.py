@@ -1,7 +1,9 @@
 import unittest
 
-from bot import (CUSTOM_LEVEL_ROWS, _caption, _custom_editor_keyboard, _custom_row_text, _profile_display_name,
-                 _resolve_profile, _status_text, parse_level_comment, video_keyboard)
+from bot import (CUSTOM_LEVEL_ROWS, LEVEL_EDITOR_ROWS, _caption, _custom_editor_keyboard,
+                 _custom_row_text, _level_editor_keyboard, _options_keyboard, _help_keyboard,
+                 _profile_display_name, _resolve_profile, _status_text, profile_keyboard,
+                 parse_level_comment, video_keyboard)
 from encoder import VideoInfo
 from profiles import EncodingProfile
 from storage import SettingsStore
@@ -21,7 +23,11 @@ class ForwardCommentLevelTests(unittest.TestCase):
         buttons = video_keyboard("abc").inline_keyboard[1]
         self.assertEqual([button.text for button in buttons],
                          ["Passthrough", "Gif MQ", "Gif LQ", "0 (Custum)"])
-        self.assertEqual(video_keyboard("abc").inline_keyboard[2][0].text, "/cancel")
+        self.assertEqual(video_keyboard("abc").inline_keyboard[2][0].text, "Cancel")
+        self.assertEqual(
+            [button.text for button in profile_keyboard().inline_keyboard[1] + profile_keyboard().inline_keyboard[2]],
+            ["0 Custom", "Gif MQ", "Gif LQ", "Passthrough"],
+        )
 
     def test_custom_editor_is_one_button_only_menu_with_save_row(self):
         from bot import CUSTOM_LEVEL_DEFAULTS
@@ -35,15 +41,32 @@ class ForwardCommentLevelTests(unittest.TestCase):
         self.assertTrue(all(button.callback_data for row in keyboard.inline_keyboard
                             for button in row))
 
+    def test_levels_editor_is_button_only_and_has_no_max_size_control(self):
+        self.assertNotIn("max_size", LEVEL_EDITOR_ROWS)
+        config = {
+            "codec": "x264", "bitrate": "auto", "resolution": "360",
+            "audio": "20", "preset": "medium", "passes": "1",
+        }
+        keyboard = _level_editor_keyboard("abc", config)
+        self.assertEqual(keyboard.inline_keyboard[-1][0].text, "💾 Save Level")
+        self.assertTrue(all(button.callback_data for row in keyboard.inline_keyboard
+                            for button in row))
+        self.assertFalse(any("KiB" in button.text for row in keyboard.inline_keyboard
+                             for button in row))
+        option_labels = [button.text for row in _options_keyboard().inline_keyboard for button in row]
+        help_labels = [button.text for row in _help_keyboard().inline_keyboard for button in row]
+        self.assertIn("Levels Editor (Beta)", option_labels)
+        self.assertNotIn("Levels Editor (Beta)", help_labels)
+
     def test_non_level_comments_are_ignored(self):
         for value in ("", "6", "Level 4", "4.0", "please use 4", "/cancel"):
             self.assertIsNone(parse_level_comment(value))
 
-    def test_waiting_and_downloading_status_include_bold_source_size_before_cancel(self):
+    def test_waiting_and_downloading_status_include_size_without_cancel_command(self):
         for stage in ("waiting", "downloading"):
             message = _status_text(stage, 1_572_864)
             self.assertIn("<b>1.5 MB</b>", message)
-            self.assertLess(message.index("<b>1.5 MB</b>"), message.index("/cancel"))
+            self.assertNotIn("/cancel", message)
 
 
 class CustomProfileResolutionTests(unittest.TestCase):
@@ -64,6 +87,37 @@ class CustomProfileResolutionTests(unittest.TestCase):
             self.assertTrue(profile.use_two_pass)
             store.close()
 
+    def test_predefined_level_override_is_applied(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = SettingsStore(f"{folder}/settings.sqlite3")
+            store.save_level_profile(123, 3, {
+                "codec": "x265", "resolution": "720",
+                "audio": "40", "preset": "slower", "passes": "2",
+            })
+            profile = _resolve_profile(store, 123, 3)
+            self.assertEqual(profile.video_codec, "x265")
+            self.assertEqual(profile.max_dimension, 1280)
+            self.assertEqual(profile.target_kib_per_30_seconds, 1200)
+            self.assertEqual(profile.audio_bitrate_kbps, 40)
+            self.assertEqual(profile.preset, "slower")
+            self.assertTrue(profile.use_two_pass)
+            store.close()
+
+    def test_special_default_profiles_map_to_correct_processing_choices(self):
+        from bot import _default_profile_choice
+        with tempfile.TemporaryDirectory() as folder:
+            store = SettingsStore(f"{folder}/settings.sqlite3")
+            self.assertEqual(_default_profile_choice(store, 10, -1), (-1, True, "Passthrough"))
+            self.assertEqual(_default_profile_choice(store, 10, -2), (1, False, "Gif LQ"))
+            self.assertEqual(_default_profile_choice(store, 10, -3), (2, False, "Gif MQ"))
+            self.assertEqual(_default_profile_choice(store, 10, 0), (2, True, "Compression Level: 4"))
+            store.save_custom_profile(10, {
+                "codec": "x264", "bitrate": "180", "resolution": "360",
+                "audio": "20", "preset": "medium", "two_pass": False,
+            })
+            self.assertEqual(_default_profile_choice(store, 10, 0), (0, True, "Compression Level: 0 (Custum)"))
+            store.close()
+
     def test_custom_bitrate_labels_keep_original_names_but_values_are_reduced(self):
         options = dict(CUSTOM_LEVEL_ROWS["bitrate"][1])
         self.assertEqual(options, {
@@ -72,6 +126,17 @@ class CustomProfileResolutionTests(unittest.TestCase):
         })
         self.assertEqual(_custom_row_text("bitrate", {"bitrate": "243"}), "~270kbps")
         self.assertEqual(_custom_row_text("codec", {"codec": "x265"}), "x265")
+
+
+    def test_passthrough_caption_omits_resolution_and_video_bitrate(self):
+        profile = EncodingProfile(-1, "Passthrough", "copy", 0, 20, 0, False)
+        source = VideoInfo(3.0, 1280, 720, True, 100000, "h264", 500000, "aac", 64000)
+        output = VideoInfo(3.0, 1280, 720, True, 100000, "h264", 500000, "opus", 20000)
+        caption = _caption(profile, source, output, "Passthrough")
+        self.assertNotIn("Resolution:", caption)
+        self.assertNotIn("Video bitrate:", caption)
+        self.assertIn("Audio:", caption)
+        self.assertIn("Size:", caption)
 
     def test_two_pass_fallback_caption_uses_forced_single_pass_label(self):
         profile = EncodingProfile(1, "Level 5", "test", 426, 20, 560, True)
