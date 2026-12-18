@@ -224,7 +224,7 @@ def _audio_description(info):
 
 def _caption(profile, source, output, display_name=None, used_two_pass=None):
     if profile.use_two_pass and used_two_pass is False:
-        method = " (1-pass (Forced))"
+        method = " 1-pass (Forced)"
     else:
         method = " (2-pass)" if profile.use_two_pass else ""
     lines = [
