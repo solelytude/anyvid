@@ -1,6 +1,6 @@
 import unittest
 
-from bot import (CUSTOM_LEVEL_ROWS, _caption, _custom_row_text, _profile_display_name,
+from bot import (CUSTOM_LEVEL_ROWS, _caption, _custom_editor_keyboard, _custom_row_text, _profile_display_name,
                  _resolve_profile, _status_text, parse_level_comment, video_keyboard)
 from encoder import VideoInfo
 from profiles import EncodingProfile
@@ -21,6 +21,19 @@ class ForwardCommentLevelTests(unittest.TestCase):
         buttons = video_keyboard("abc").inline_keyboard[1]
         self.assertEqual([button.text for button in buttons],
                          ["Passthrough", "Gif MQ", "Gif LQ", "0 (Custum)"])
+        self.assertEqual(video_keyboard("abc").inline_keyboard[2][0].text, "/cancel")
+
+    def test_custom_editor_is_one_button_only_menu_with_save_row(self):
+        from bot import CUSTOM_LEVEL_DEFAULTS
+        keyboard = _custom_editor_keyboard("abc", dict(CUSTOM_LEVEL_DEFAULTS))
+        self.assertEqual(len(keyboard.inline_keyboard), 7)
+        self.assertEqual(
+            [len(row) for row in keyboard.inline_keyboard],
+            [2, 4, 5, 2, 5, 2, 1],
+        )
+        self.assertEqual(keyboard.inline_keyboard[-1][0].text, "💾 Save")
+        self.assertTrue(all(button.callback_data for row in keyboard.inline_keyboard
+                            for button in row))
 
     def test_non_level_comments_are_ignored(self):
         for value in ("", "6", "Level 4", "4.0", "please use 4", "/cancel"):
