@@ -26,17 +26,18 @@ class ForwardCommentLevelTests(unittest.TestCase):
         self.assertEqual(video_keyboard("abc").inline_keyboard[2][0].text, "Cancel")
         self.assertEqual(
             [button.text for button in profile_keyboard().inline_keyboard[1] + profile_keyboard().inline_keyboard[2]],
-            ["0 Custom", "Gif MQ", "Gif LQ", "Passthrough"],
+            ["Gif LQ", "Gif MQ", "0 Custom", "Passthrough"],
         )
 
     def test_custom_editor_is_one_button_only_menu_with_save_row(self):
         from bot import CUSTOM_LEVEL_DEFAULTS
         keyboard = _custom_editor_keyboard("abc", dict(CUSTOM_LEVEL_DEFAULTS))
-        self.assertEqual(len(keyboard.inline_keyboard), 7)
+        self.assertEqual(len(keyboard.inline_keyboard), 8)
         self.assertEqual(
             [len(row) for row in keyboard.inline_keyboard],
-            [2, 4, 5, 2, 5, 2, 1],
+            [2, 4, 5, 2, 5, 2, 1, 1],
         )
+        self.assertEqual(keyboard.inline_keyboard[-2][0].text, "❌ Cancell")
         self.assertEqual(keyboard.inline_keyboard[-1][0].text, "💾 Save")
         self.assertTrue(all(button.callback_data for row in keyboard.inline_keyboard
                             for button in row))
@@ -48,15 +49,18 @@ class ForwardCommentLevelTests(unittest.TestCase):
             "audio": "20", "preset": "medium", "passes": "1",
         }
         keyboard = _level_editor_keyboard("abc", config)
-        self.assertEqual(keyboard.inline_keyboard[-1][0].text, "💾 Save Level")
+        self.assertEqual(keyboard.inline_keyboard[-2][0].text, "💾 Save Level")
+        self.assertEqual(keyboard.inline_keyboard[-1][0].text, "Back")
         self.assertTrue(all(button.callback_data for row in keyboard.inline_keyboard
                             for button in row))
         self.assertFalse(any("KiB" in button.text for row in keyboard.inline_keyboard
                              for button in row))
         option_labels = [button.text for row in _options_keyboard().inline_keyboard for button in row]
         help_labels = [button.text for row in _help_keyboard().inline_keyboard for button in row]
-        self.assertIn("Levels Editor (Beta)", option_labels)
+        self.assertIn("Levels Editor", option_labels)
+        self.assertNotIn("Levels Editor (Beta)", option_labels)
         self.assertNotIn("Levels Editor (Beta)", help_labels)
+        self.assertEqual(option_labels[-1], "Back")
 
     def test_non_level_comments_are_ignored(self):
         for value in ("", "6", "Level 4", "4.0", "please use 4", "/cancel"):
