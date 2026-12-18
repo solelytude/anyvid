@@ -6,7 +6,7 @@ import os
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -168,13 +168,22 @@ def _custom_row_text(row, config):
     return dict(options).get(config[row], config[row])
 
 
-def _custom_row_keyboard(token, row, selected):
-    _, options = CUSTOM_LEVEL_ROWS[row]
+def _custom_editor_keyboard(token, config):
+    rows = []
+    for row, (_, options) in CUSTOM_LEVEL_ROWS.items():
+        rows.append([
+            InlineKeyboardButton(
+                (f"✓ {label}" if value == config[row] else label),
+                callback_data=f"cl:{token}:{row}:{value}")
+            for value, label in options
+        ])
+    rows.append([InlineKeyboardButton("💾 Save", callback_data=f"cls:{token}")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _cancel_keyboard(token):
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton(
-            (f"✓ {label}" if value == selected else label),
-            callback_data=f"cl:{token}:{row}:{value}")
-        for value, label in options
+        InlineKeyboardButton("/cancel", callback_data=f"canceljob:{token}")
     ]])
 
 
@@ -209,6 +218,7 @@ def video_keyboard(token):
             InlineKeyboardButton("Gif LQ", callback_data=f"gif:{token}:lq"),
             InlineKeyboardButton("0 (Custum)", callback_data=f"enc:{token}:0"),
         ],
+        [InlineKeyboardButton("/cancel", callback_data=f"canceljob:{token}")],
     ])
 
 def _mb(size):
@@ -290,17 +300,13 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
         await _deny_access(update)
         return
     previous = context.user_data.get("custom_level_editor")
-    if previous:
-        old_message_ids = list(previous.get("message_ids", {}).values())
-        if previous.get("save_message_id"):
-            old_message_ids.append(previous["save_message_id"])
-        for message_id in old_message_ids:
-            try:
-                await context.bot.edit_message_reply_markup(
-                    chat_id=update.effective_chat.id, message_id=message_id,
-                    reply_markup=None)
-            except TelegramError:
-                pass
+    if previous and previous.get("message_id"):
+        try:
+            await context.bot.edit_message_reply_markup(
+                chat_id=update.effective_chat.id,
+                message_id=previous["message_id"], reply_markup=None)
+        except TelegramError:
+            pass
     token = uuid.uuid4().hex[:8]
     config = dict(CUSTOM_LEVEL_DEFAULTS)
     saved = context.application.bot_data["store"].get_custom_profile(update.effective_chat.id)
@@ -313,19 +319,11 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
                 config[row] = value
         config["passes"] = "2" if saved.get("two_pass") else "1"
     config["two_pass"] = config["passes"] == "2"
-    session = {"token": token, "config": config, "message_ids": {}}
-    context.user_data["custom_level_editor"] = session
-    for row in CUSTOM_LEVEL_ROWS:
-        message = await update.effective_message.reply_text(
-            _custom_row_text(row, config),
-            reply_markup=_custom_row_keyboard(token, row, config[row]))
-        session["message_ids"][row] = message.message_id
-    save_message = await update.effective_message.reply_text(
-        "💾 Save",
-        reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("💾 Save", callback_data=f"cls:{token}")
-        ]]))
-    session["save_message_id"] = save_message.message_id
+    message = await update.effective_message.reply_text(
+        "\u2063", reply_markup=_custom_editor_keyboard(token, config))
+    context.user_data["custom_level_editor"] = {
+        "token": token, "config": config, "message_id": message.message_id,
+    }
 
 
 async def show_default_compression(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -701,7 +699,8 @@ async def _flush_video_intake(application, generation):
                 if auto_profile_id is not None:
                     status = await _safe_reply(
                         message, _status_text("waiting", entry["file_size"], _has_multiple_jobs_for_owner(entry["chat_id"], entry["user_id"])),
-                        parse_mode=ParseMode.HTML)
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=_cancel_keyboard(entry["token"]))
                     selection = asyncio.get_running_loop().create_future()
                     selection.set_result((
                         auto_profile_id, True,
@@ -815,7 +814,7 @@ async def video_queue_worker(application):
             if not row or row["state"] == "cancelled":
                 if job.status_message:
                     try:
-                        await job.status_message.edit_text("❌ Cancelled")
+                        await job.status_message.edit_text("❌ Cancelled", reply_markup=None)
                     except TelegramError:
                         pass
                 store.delete_video_job(job.token)
@@ -826,12 +825,14 @@ async def video_queue_worker(application):
             if not row or row["state"] == "cancelled":
                 if job.status_message:
                     try:
-                        await job.status_message.edit_text("❌ Cancelled")
+                        await job.status_message.edit_text("❌ Cancelled", reply_markup=None)
                     except TelegramError:
                         pass
                 store.delete_video_job(job.token)
                 continue
             profile = _resolve_profile(store, job.chat_id, profile_id)
+            if profile is not None and display_name == "Gif LQ":
+                profile = replace(profile, use_two_pass=False)
             if profile is None:
                 profile_id = DEFAULT_PROFILE_ID
                 profile = PROFILES[DEFAULT_PROFILE_ID]
@@ -840,7 +841,8 @@ async def video_queue_worker(application):
             store.update_video_job(job.token, state="processing")
             task = asyncio.create_task(process_video(
                 job.pending, profile, job.status_message, application,
-                include_audio=include_audio, display_name=display_name))
+                include_audio=include_audio, display_name=display_name,
+                job_token=job.token))
             application.bot_data["active_job"] = job
             application.bot_data["active_task"] = task
             try:
@@ -865,52 +867,74 @@ async def video_queue_worker(application):
             queue.task_done()
 
 
-async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not _is_authorized(update):
-        await _deny_access(update)
-        return
-    command_message = update.effective_message
-    replied = command_message.reply_to_message if command_message else None
-    if not replied:
-        await command_message.reply_text("Reply to the video you want to cancel with /cancel.")
-        return
+async def _cancel_video_job(application, chat_id, user_id, token):
+    store = application.bot_data["store"]
+    target = store.get_video_job(token)
+    if (not target or target["chat_id"] != chat_id
+            or target["user_id"] != user_id
+            or target["state"] not in {"intake", "queued", "waiting_selection", "processing"}):
+        return False
 
-    chat_id, user_id = update.effective_chat.id, update.effective_user.id
-    store = context.application.bot_data["store"]
-    states = ("intake", "queued", "waiting_selection", "processing")
-    target = next((
-        row for row in store.list_video_jobs(states)
-        if row["chat_id"] == chat_id
-        and row["user_id"] == user_id
-        and row["original_message_id"] == replied.message_id
-    ), None)
-    if not target:
-        await command_message.reply_text("No active or queued AnyVid job was found for that video.")
-        return
-
-    store.update_video_job(target["token"], state="cancelled")
-    queued_job = pending_videos.pop(target["token"], None)
+    store.update_video_job(token, state="cancelled")
+    queued_job = pending_videos.pop(token, None)
     if queued_job and not queued_job.selection.done():
         queued_job.selection.set_result((
             queued_job.default_profile_id, True,
             _profile_display_name(queued_job.default_profile_id)))
 
-    active = context.application.bot_data.get("active_job")
-    task = context.application.bot_data.get("active_task")
-    if active and active.token == target["token"] and task and not task.done():
+    active = application.bot_data.get("active_job")
+    task = application.bot_data.get("active_task")
+    if active and active.token == token and task and not task.done():
         task.cancel()
 
     status_id = target.get("status_message_id")
     if status_id:
         try:
-            await context.bot.edit_message_text(
-                chat_id=chat_id, message_id=status_id, text="❌ Cancelled")
+            await application.bot.edit_message_text(
+                chat_id=chat_id, message_id=status_id, text="❌ Cancelled",
+                reply_markup=None)
+            return True
         except TelegramError:
             pass
-    await context.bot.send_message(
-        chat_id=chat_id, text="❌ Cancelled",
-        reply_parameters=ReplyParameters(message_id=target["original_message_id"])
-    )
+    try:
+        await application.bot.send_message(
+            chat_id=chat_id, text="❌ Cancelled",
+            reply_parameters=ReplyParameters(message_id=target["original_message_id"]))
+    except TelegramError:
+        logger.exception("Could not post cancellation confirmation for job %s.", token)
+    return True
+
+
+async def cancel_current(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    chat_id, user_id = update.effective_chat.id, update.effective_user.id
+    rows = [
+        row for row in context.application.bot_data["store"].list_video_jobs(
+            ("intake", "queued", "waiting_selection", "processing"))
+        if row["chat_id"] == chat_id and row["user_id"] == user_id
+    ]
+    token = context.args[0] if context.args else None
+    if token:
+        cancelled = await _cancel_video_job(context.application, chat_id, user_id, token)
+        if not cancelled:
+            await context.application.bot.send_message(
+                chat_id=chat_id, text="No matching active video job was found.")
+        return
+    if len(rows) == 1:
+        await _cancel_video_job(context.application, chat_id, user_id, rows[0]["token"])
+        return
+    if not rows:
+        return
+    choices = []
+    for row in rows:
+        label = (row.get("file_name") or "Video").rsplit("/", 1)[-1][:40]
+        choices.append([InlineKeyboardButton(
+            f"❌ {label}", callback_data=f"canceljob:{row['token']}")])
+    await context.application.bot.send_message(
+        chat_id=chat_id, text="Select the video to cancel:",
+        reply_markup=InlineKeyboardMarkup(choices))
 
 
 
@@ -979,25 +1003,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             row, value = parts[2], parts[3]
             if row not in CUSTOM_LEVEL_ROWS or value not in dict(CUSTOM_LEVEL_ROWS[row][1]):
                 return
-            if session["message_ids"].get(row) != query.message.message_id:
+            if session.get("message_id") != query.message.message_id:
                 return
             session["config"][row] = value
-            await query.edit_message_text(
-                _custom_row_text(row, session["config"]),
-                reply_markup=_custom_row_keyboard(session["token"], row, value))
+            await query.edit_message_reply_markup(
+                reply_markup=_custom_editor_keyboard(session["token"], session["config"]))
             return
-        if query.message.message_id != session.get("save_message_id"):
+        if query.message.message_id != session.get("message_id"):
             return
         config = dict(session["config"])
         config["two_pass"] = config.pop("passes") == "2"
         store.save_custom_profile(chat_id, config)
         await query.edit_message_text(_custom_profile_summary(config))
-        for message_id in session["message_ids"].values():
-            try:
-                await context.bot.edit_message_reply_markup(
-                    chat_id=chat_id, message_id=message_id, reply_markup=None)
-            except TelegramError:
-                logger.warning("Could not close a custom-level setting row after saving.")
         context.user_data.pop("custom_level_editor", None)
         return
     if action == "users":
@@ -1023,6 +1040,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         store.set_default_profile(chat_id, profile_id)
         await query.edit_message_text(f"Default profile set to {PROFILES[profile_id].name}.")
+        return
+    if action == "canceljob":
+        if len(parts) != 2:
+            return
+        cancelled = await _cancel_video_job(
+            context.application, update.effective_chat.id,
+            update.effective_user.id, parts[1])
+        if not cancelled:
+            await query.edit_message_reply_markup(reply_markup=None)
         return
     if action not in {"enc", "use", "gif", "passthrough"}:
         return
@@ -1065,7 +1091,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     pending_videos.pop(token, None)
     await query.edit_message_text(
         _status_text("waiting", job.file_size, _has_multiple_jobs(context.application, job)),
-        parse_mode=ParseMode.HTML)
+        parse_mode=ParseMode.HTML, reply_markup=_cancel_keyboard(token))
     await query.edit_message_reply_markup(reply_markup=None)
 
 def _classify_processing_error(exc, stage):
@@ -1099,7 +1125,7 @@ def _safe_error_text(exc):
 
 async def process_video(pending, profile, status_message,
                         context: ContextTypes.DEFAULT_TYPE,
-                        include_audio=True, display_name=None):
+                        include_audio=True, display_name=None, job_token=None):
     _, _, file_id, original_message = pending[:4]
     file_size = pending[4] if len(pending) > 4 else None
     async with encoding_semaphore:
@@ -1109,7 +1135,8 @@ async def process_video(pending, profile, status_message,
                 try:
                     await status_message.edit_text(
                         _status_text("downloading", file_size, len(USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing"))) > 1),
-                        parse_mode=ParseMode.HTML)
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=_cancel_keyboard(job_token) if job_token else None)
                 except TelegramError:
                     logger.warning("Could not update queued video status.")
             await context.bot.send_chat_action(chat_id=original_message.chat_id,
@@ -1128,7 +1155,9 @@ async def process_video(pending, profile, status_message,
                 status_text = "🗜 Encoding... " + level_label + _status_suffix(multiple=multiple)
                 if status_message:
                     try:
-                        await status_message.edit_text(status_text, parse_mode=ParseMode.HTML)
+                        await status_message.edit_text(
+                        status_text, parse_mode=ParseMode.HTML,
+                        reply_markup=_cancel_keyboard(job_token) if job_token else None)
                     except TelegramError:
                         logger.warning("Could not update encoding status.")
                 if profile.profile_id == -1:
@@ -1153,7 +1182,8 @@ async def process_video(pending, profile, status_message,
                     try:
                         await status_message.edit_text(
                             _status_text("uploading", file_size, len(USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))) > 1),
-                            parse_mode=ParseMode.HTML)
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=_cancel_keyboard(job_token) if job_token else None)
                     except TelegramError:
                         logger.warning("Could not update upload status.")
                 caption = _caption(profile, source_info, output_info, display_name,
@@ -1193,7 +1223,7 @@ async def process_video(pending, profile, status_message,
         except asyncio.CancelledError:
             if status_message:
                 try:
-                    await status_message.edit_text("❌ Cancelled")
+                    await status_message.edit_text("❌ Cancelled", reply_markup=None)
                 except TelegramError:
                     pass
             raise
