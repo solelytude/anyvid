@@ -1119,7 +1119,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await query.answer("Access denied.", show_alert=True)
         return
-    await query.answer()
+    try:
+        await query.answer()
+    except TelegramError:
+        # The callback update may already have reached the bot even if the
+        # acknowledgement request fails during a temporary network outage.
+        logger.warning("Could not acknowledge a callback query; processing its action anyway.")
     parts = (query.data or "").split(":")
     if len(parts) < 2:
         return
@@ -1335,9 +1340,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action not in {"gif", "passthrough"} and not (
             action == "use" and display_name in {"Gif LQ", "Gif MQ"}):
         display_name = _profile_display_name(profile_id)
-    job.selection.set_result((profile_id, include_audio, display_name))
     store.update_video_job(token, state="queued", selected_profile_id=profile_id,
                            include_audio=include_audio, display_name=display_name)
+    job.selection.set_result((profile_id, include_audio, display_name))
     pending_videos.pop(token, None)
     context.application.bot_data["video_queue"].put_nowait(job)
     await query.edit_message_text(
