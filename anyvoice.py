@@ -1,0 +1,258 @@
+"""AnyVoice: a second Telegram bot sharing AnyVid's allowlist and usage."""
+import asyncio
+import json
+import logging
+import os
+import tempfile
+import uuid
+from pathlib import Path
+
+from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup,
+                      InputFile, MessageEntity, ReplyParameters, Update)
+from telegram.error import TelegramError
+from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
+                          ContextTypes, MessageHandler, filters)
+
+import bot as shared
+from storage import SettingsStore
+
+log = logging.getLogger("anyvoice")
+LEVELS = (15, 25, 40, 60)
+TOKEN = os.getenv("ANYVOICE_BOT_TOKEN", "").strip()
+
+
+def keyboard(prefix, selected=None):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(("✓ " if n == selected else "") + str(n),
+                             callback_data=f"{prefix}:{n}") for n in LEVELS
+    ]])
+
+
+class VoiceStore:
+    def __init__(self, path):
+        admins = shared._parse_allowed_user_ids(os.getenv("BOT_ADMIN_IDS", ""))
+        if not admins:
+            first = next((int(x.strip()) for x in os.getenv("ALLOWED_USER_IDS", "").split(",")
+                          if x.strip().isdigit() and int(x.strip()) > 0), None)
+            admins = {first} if first else set()
+        self.shared = SettingsStore(str(path), initial_user_ids=shared.ALLOWED_USER_IDS,
+                                    admin_user_ids=admins)
+        self.db = self.shared._connection
+        self.db.execute("CREATE TABLE IF NOT EXISTS voice_defaults (chat_id INTEGER PRIMARY KEY, level INTEGER NOT NULL)")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS voice_jobs (
+            id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            file_id TEXT NOT NULL, unique_id TEXT, filename TEXT, size INTEGER,
+            message_id INTEGER NOT NULL, status_id INTEGER, caption TEXT, entities TEXT,
+            level INTEGER, state TEXT NOT NULL DEFAULT 'pending', created INTEGER NOT NULL DEFAULT (unixepoch())
+        )""")
+        self.db.commit()
+
+    def level(self, chat):
+        row = self.db.execute("SELECT level FROM voice_defaults WHERE chat_id=?", (chat,)).fetchone()
+        return row[0] if row and row[0] in LEVELS else 15
+
+    def set_level(self, chat, level):
+        if level not in LEVELS:
+            raise ValueError("Invalid level")
+        self.db.execute("INSERT INTO voice_defaults VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET level=excluded.level", (chat, level))
+        self.db.commit()
+
+    def add(self, job):
+        self.db.execute("""INSERT INTO voice_jobs
+            (id,chat_id,user_id,file_id,unique_id,filename,size,message_id,status_id,caption,entities)
+            VALUES (:id,:chat_id,:user_id,:file_id,:unique_id,:filename,:size,:message_id,:status_id,:caption,:entities)""", job)
+        self.db.commit()
+
+    def select(self, key, chat, user, level):
+        if level not in LEVELS:
+            return False
+        cur = self.db.execute("UPDATE voice_jobs SET level=? WHERE id=? AND chat_id=? AND user_id=? AND state='pending'",
+                              (level, key, chat, user))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def jobs(self):
+        cur = self.db.execute("SELECT * FROM voice_jobs WHERE state IN ('pending','processing') ORDER BY rowid")
+        names = [col[0] for col in cur.description]
+        return [dict(zip(names, row)) for row in cur.fetchall()]
+
+    def state(self, key, state):
+        self.db.execute("UPDATE voice_jobs SET state=? WHERE id=?", (state, key))
+        self.db.commit()
+
+
+def media(message):
+    for obj in (message.audio, message.video, message.voice, message.video_note):
+        if obj:
+            return obj
+    if message.document:
+        return message.document
+    return None
+
+
+async def authorized(update, context):
+    user = update.effective_user
+    if user and context.bot_data["voice_store"].shared.is_allowed(user.id):
+        return True
+    if update.callback_query:
+        await update.callback_query.answer("Access denied.", show_alert=True)
+    elif update.effective_message:
+        await update.effective_message.reply_text("Access denied. This is a private bot.")
+    return False
+
+
+async def start(update, context):
+    if await authorized(update, context):
+        await update.effective_message.reply_text("AnyVoice\nSend an audio or video file to extract Opus audio.\n/options — Default encode level\n/monthly — Railway usage")
+
+
+async def options(update, context):
+    if not await authorized(update, context):
+        return
+    level = context.bot_data["voice_store"].level(update.effective_chat.id)
+    await update.effective_message.reply_text(f"Default encode level: {level} kbps", reply_markup=keyboard("default", level))
+
+
+async def callback(update, context):
+    if not await authorized(update, context):
+        return
+    q = update.callback_query
+    parts = (q.data or "").split(":")
+    if len(parts) < 2 or not parts[-1].isdigit() or int(parts[-1]) not in LEVELS:
+        await q.answer()
+        return
+    level = int(parts[-1])
+    store = context.bot_data["voice_store"]
+    chat = update.effective_chat.id
+    if parts[0] == "default" and len(parts) == 2:
+        store.set_level(chat, level)
+        await q.answer()
+        await q.edit_message_text(f"Default encode level: {level} kbps", reply_markup=keyboard("default", level))
+    elif parts[0] == "job" and len(parts) == 3:
+        ok = store.select(parts[1], chat, update.effective_user.id, level)
+        await q.answer("Selected." if ok else "This job has already started.")
+        if ok:
+            await q.edit_message_text(f"⌛️ Waiting in queue... {level} kbps")
+
+
+async def receive(update, context):
+    if not await authorized(update, context):
+        return
+    msg = update.effective_message
+    obj = media(msg)
+    if not obj:
+        return
+    if obj.file_size and obj.file_size > shared.MAX_INPUT_BYTES:
+        await msg.reply_text("❌ File exceeds the 20 MB input limit.")
+        return
+    key = uuid.uuid4().hex[:16]
+    status = await msg.reply_text("Choose the audio bitrate:", reply_markup=keyboard(f"job:{key}"))
+    store = context.bot_data["voice_store"]
+    store.add(dict(id=key, chat_id=update.effective_chat.id, user_id=update.effective_user.id,
+                   file_id=obj.file_id, unique_id=obj.file_unique_id,
+                   filename=getattr(obj, "file_name", None), size=obj.file_size,
+                   message_id=msg.message_id, status_id=status.message_id, caption=msg.caption,
+                   entities=json.dumps([e.to_dict() for e in (msg.caption_entities or [])])))
+    context.bot_data["wake"].set()
+
+
+async def edit(app, row, text):
+    try:
+        await app.bot.edit_message_text(chat_id=row["chat_id"], message_id=row["status_id"], text=text)
+    except TelegramError:
+        pass
+
+
+async def encode(source, output, level):
+    proc = await asyncio.create_subprocess_exec(
+        shared.FFMPEG_PATH, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(source), "-map", "0:a:0", "-vn", "-c:a", "libopus",
+        "-b:a", f"{level}k", "-vbr", "on", "-f", "ogg", str(output),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    _, err = await proc.communicate()
+    if proc.returncode:
+        raise RuntimeError(err.decode(errors="replace")[-500:] or "FFmpeg failed")
+
+
+async def process(app, store, row):
+    level = row["level"] or store.level(row["chat_id"])
+    store.state(row["id"], "processing")
+    await edit(app, row, f"📥 Downloading the original file...\nOpus: {level} kbps")
+    with tempfile.TemporaryDirectory(prefix="anyvoice-") as tmp:
+        source, output = Path(tmp) / "source", Path(tmp) / "audio.ogg"
+        file = await app.bot.get_file(row["file_id"])
+        await file.download_to_drive(custom_path=source, read_timeout=300, write_timeout=300, connect_timeout=60)
+        await edit(app, row, f"🗜 Encoding... Opus {level} kbps")
+        await encode(source, output, level)
+        await edit(app, row, "📤 Encoding complete. Uploading the result...")
+        kwargs = dict(chat_id=row["chat_id"], reply_parameters=ReplyParameters(message_id=row["message_id"]),
+                      read_timeout=300, write_timeout=300, connect_timeout=60)
+        if row["caption"]:
+            kwargs["caption"] = row["caption"]
+            entities = json.loads(row["entities"] or "[]")
+            if entities:
+                kwargs["caption_entities"] = [MessageEntity.de_json(e, app.bot) for e in entities]
+        filename = Path(row["filename"] or "audio").stem + ".ogg"
+        try:
+            with output.open("rb") as f:
+                await app.bot.send_voice(voice=InputFile(f, filename=filename), **kwargs)
+        except TelegramError:
+            with output.open("rb") as f:
+                await app.bot.send_document(document=InputFile(f, filename=filename), **kwargs)
+    store.state(row["id"], "done")
+    try:
+        await app.bot.delete_message(chat_id=row["chat_id"], message_id=row["status_id"])
+    except TelegramError:
+        pass
+
+
+async def worker(app):
+    store = app.bot_data["voice_store"]
+    while True:
+        app.bot_data["wake"].clear()
+        rows = store.jobs()
+        if not rows:
+            await app.bot_data["wake"].wait()
+            continue
+        row = rows[0]
+        if row["state"] == "pending" and row["level"] is None:
+            # Give the selection menu seven seconds, then check again before starting.
+            await asyncio.sleep(7)
+            rows = store.jobs()
+            row = next((r for r in rows if r["id"] == row["id"]), row)
+        try:
+            await process(app, store, row)
+        except Exception:
+            log.exception("Audio job failed")
+            store.state(row["id"], "failed")
+            await edit(app, row, "❌ Processing failed. Please send the file again.")
+
+
+async def init(app):
+    store = VoiceStore(shared.DATABASE_PATH)
+    app.bot_data["voice_store"] = store
+    app.bot_data["store"] = store.shared
+    shared.USER_STORE = store.shared
+    app.bot_data["wake"] = asyncio.Event()
+    await app.bot.set_my_commands([BotCommand("start", "Start AnyVoice"),
+                                   BotCommand("options", "Default encode level"),
+                                   BotCommand("monthly", "Monthly Usage")])
+    app.create_task(worker(app))
+
+
+def main():
+    if not TOKEN:
+        raise SystemExit("ANYVOICE_BOT_TOKEN is missing.")
+    app = (Application.builder().token(TOKEN).post_init(init)
+           .get_updates_read_timeout(40).get_updates_write_timeout(30)
+           .get_updates_connect_timeout(15).get_updates_pool_timeout(15).build())
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("options", options))
+    app.add_handler(CommandHandler("monthly", shared.monthly_usage))
+    app.add_handler(CallbackQueryHandler(callback))
+    app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, receive))
+    app.run_polling(allowed_updates=Update.ALL_TYPES, timeout=30, bootstrap_retries=-1, drop_pending_updates=False)
+
+
+if __name__ == "__main__":
+    main()

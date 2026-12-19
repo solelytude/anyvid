@@ -114,3 +114,25 @@ Encoded output keeps the original filename stem and uses the `.mp4` extension re
 Downloaded Telegram source files are cached in the container's temporary directory for 30 minutes, keyed by Telegram's `file_unique_id`. Re-sending the same Telegram file during that window reuses the cached source rather than downloading it again. A background cleanup task removes expired files approximately once per minute. The cache is intentionally ephemeral and is cleared if the container is replaced or restarted; it does not require a persistent volume.
 
 Polling uses Telegram long polling with a 30-second `getUpdates` wait and a longer HTTP read timeout. The repeated outbound Telegram requests keep a Railway Free-plan service active under Railway's outbound-inactivity sleep policy. No synthetic health-check traffic or additional service is required.
+
+
+## AnyVoice
+
+The same Docker service can run AnyVid and AnyVoice together. Set
+`ANYVOICE_BOT_TOKEN` to the new bot's BotFather token in Railway Variables
+(never commit it). AnyVid continues to use `TELEGRAM_BOT_TOKEN`. Both bots
+share the same SQLite allowlist, managed through AnyVid's User management,
+and the same workspace-wide /monthly usage query and Railway API token.
+The existing DATA_DIR and persistent volume must be shared; without a
+persistent volume the database can be lost on redeploy. No extra service is
+created by this configuration.
+
+AnyVoice accepts Telegram audio, voice, video, video notes and documents
+(up to 20 MiB). FFmpeg extracts the first audio stream to Ogg/Opus at
+15, 25, 40 or 60 kbps. Files without audio cannot be converted.
+The default is 15 kbps; /options changes the per-chat default. A seven-second
+selection menu also allows a one-off choice. The result is sent as a Telegram
+voice message, or as an Ogg document if voice delivery fails, replying to
+the original message and preserving its caption and caption entities.
+Queued jobs and defaults are stored in the shared database. The bots have
+independent workers; simultaneous jobs may consume resources concurrently.

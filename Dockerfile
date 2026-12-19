@@ -27,4 +27,4 @@ RUN useradd --create-home --uid 10001 app \
 
 USER app
 
-CMD ["python", "bot.py"]
+CMD ["python", "run_bots.py"]
