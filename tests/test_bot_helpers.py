@@ -121,7 +121,7 @@ class CustomProfileResolutionTests(unittest.TestCase):
             self.assertEqual(_default_profile_choice(store, 10, -1), (-1, True, "Passthrough"))
             self.assertEqual(_default_profile_choice(store, 10, -2), (1, False, "Gif LQ"))
             self.assertEqual(_default_profile_choice(store, 10, -3), (2, False, "Gif MQ"))
-            self.assertEqual(_default_profile_choice(store, 10, 0), (2, True, "Compression Level: 4"))
+            self.assertEqual(_default_profile_choice(store, 10, 0), (0, True, "Compression Level: 0 (Custum)"))
             store.save_custom_profile(10, {
                 "codec": "x264", "bitrate": "180", "resolution": "360",
                 "audio": "20", "preset": "medium", "two_pass": False,
