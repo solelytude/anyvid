@@ -371,10 +371,12 @@ def _railway_errors_text():
 def _approx_video_bitrate_kbps(profile):
     if profile.video_bitrate_kbps:
         return int(profile.video_bitrate_kbps)
-    total_bitrate_kbps = (
+    total_bitrate_bps = (
         profile.target_kib_per_30_seconds * 1024 * 8 / 30 * 0.97
     )
-    video_bitrate_kbps = total_bitrate_kbps - profile.audio_bitrate_kbps
+    video_bitrate_kbps = (
+        total_bitrate_bps - profile.audio_bitrate_kbps * 1000
+    ) / 1000
     return max(45, int(round(video_bitrate_kbps / 10.0) * 10))
 
 
