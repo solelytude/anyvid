@@ -475,12 +475,13 @@ async def _show_levels_editor(query, context):
                                   reply_markup=InlineKeyboardMarkup(rows))
 
 
-async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                   query=None):
     if not _is_authorized(update):
         await _deny_access(update)
         return
     previous = context.user_data.get("custom_level_editor")
-    if previous and previous.get("message_id"):
+    if previous and previous.get("message_id") and not query:
         try:
             await context.bot.edit_message_reply_markup(
                 chat_id=update.effective_chat.id,
@@ -499,12 +500,18 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
                 config[row] = value
         config["passes"] = "2" if saved.get("two_pass") else "1"
     config["two_pass"] = config["passes"] == "2"
-    message = await update.effective_message.reply_text(
-        "Generate a custom encoding profile:", reply_markup=_custom_editor_keyboard(token, config))
+    if query:
+        message = query.message
+        await query.edit_message_text(
+            "Generate a custom encoding profile:",
+            reply_markup=_custom_editor_keyboard(token, config))
+    else:
+        message = await update.effective_message.reply_text(
+            "Generate a custom encoding profile:",
+            reply_markup=_custom_editor_keyboard(token, config))
     context.user_data["custom_level_editor"] = {
         "token": token, "config": config, "message_id": message.message_id,
     }
-
 
 async def show_default_compression(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
@@ -673,6 +680,15 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             removed = store.remove_user(user_id)
             result = "User removed." if removed else "This user was not in the list."
+    message_id = context.user_data.get("user_admin_message_id")
+    if message_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=update.effective_chat.id, message_id=message_id,
+                text=result, reply_markup=_users_panel_keyboard())
+            return
+        except TelegramError:
+            context.user_data.pop("user_admin_message_id", None)
     await update.effective_message.reply_text(
         result, reply_markup=_users_panel_keyboard())
 
@@ -1222,7 +1238,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"Current default: {current_name}\nChoose your default encoding profile:",
                 reply_markup=profile_keyboard(current))
         elif target == "custom":
-            await custom_level_placeholder(update, context)
+            await custom_level_placeholder(update, context, query=query)
         elif target == "editor":
             await _show_levels_editor(query, context)
         elif target == "help":
@@ -1233,17 +1249,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("user_admin_action", None)
             await query.edit_message_text("Options menu closed.", reply_markup=None)
         elif target == "users" and _is_admin(update):
-            await manage_users(update, context)
+            context.user_data.pop("user_admin_action", None)
+            await query.edit_message_text(
+                "User management", reply_markup=_users_panel_keyboard())
         return
     if action == "help":
         target = parts[1] if len(parts) > 1 else ""
         if target == "errors":
             await query.edit_message_text(
-                _processing_errors_text(), parse_mode=ParseMode.HTML,
+                _processing_errors_text() + "\n\n" + _railway_errors_text(),
+                parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("⬅️ Back", callback_data="help:back")]]))
-            await query.message.reply_text(
-                _railway_errors_text(), parse_mode=ParseMode.HTML)
         elif target == "levels":
             await query.edit_message_text(
                 _encoding_levels_text(store, chat_id), parse_mode=ParseMode.HTML,
@@ -1336,13 +1353,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text("Administrator only.")
             return
         operation = parts[1] if len(parts) > 1 else ""
-        if operation == "list":
+        if operation == "panel":
+            context.user_data.pop("user_admin_action", None)
+            context.user_data.pop("user_admin_message_id", None)
+            await query.edit_message_text(
+                "User management", reply_markup=_users_panel_keyboard())
+        elif operation == "list":
             await _show_user_list(query, store)
         elif operation in {"add", "remove"}:
             context.user_data["user_admin_action"] = operation
+            context.user_data["user_admin_message_id"] = query.message.message_id
             label = "add" if operation == "add" else "remove"
             await query.edit_message_text(
-                f"Send the Telegram numeric user ID to {label}.")
+                f"Send the Telegram numeric user ID to {label}.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("⬅️ Back", callback_data="users:panel")]]))
         return
     if action == "default":
         try:
