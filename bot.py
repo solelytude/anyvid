@@ -805,10 +805,12 @@ def _group_intake_entries(entries):
 
 
 class StoredTelegramMessage:
-    def __init__(self, bot, chat_id, message_id):
+    def __init__(self, bot, chat_id, message_id, caption=None, caption_entities=None):
         self.bot = bot
         self.chat_id = int(chat_id)
         self.message_id = int(message_id)
+        self.caption = caption
+        self.caption_entities = list(caption_entities or [])
 
     async def reply_video(self, **kwargs):
         return await self.bot.send_video(chat_id=self.chat_id, **kwargs)
@@ -1032,6 +1034,8 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "file_size": file_size, "file_name": file_name,
         "file_unique_id": file_unique_id,
         "message": message, "media_group_id": message.media_group_id,
+        "caption": message.caption,
+        "caption_entities": [entity.to_dict() for entity in (message.caption_entities or [])],
         "comment_profile_id": comment_profile_id,
     }
     lock = application.bot_data["video_intake_lock"]
@@ -1041,7 +1045,9 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         file_unique_id=file_unique_id,
         original_message_id=message.message_id,
         media_group_id=message.media_group_id, state="intake",
-        selected_profile_id=comment_profile_id)
+        selected_profile_id=comment_profile_id,
+        caption=message.caption,
+        caption_entities=entry["caption_entities"])
     async with lock:
         application.bot_data["video_intake"].append(entry)
         application.bot_data["video_intake_generation"] += 1
@@ -1640,16 +1646,29 @@ async def process_video(pending, profile, status_message,
                             reply_markup=_cancel_keyboard(job_token) if job_token else None)
                     except TelegramError:
                         logger.warning("Could not update upload status.")
-                caption = _caption(
-                    profile, source_info, output_info, display_name,
-                    used_two_pass=bitrate_plan.used_two_pass,
-                    passthrough_reason=automatic_passthrough_reason)
+                caption_type = context.bot_data["store"].get_caption_type(pending[0])
+                caption_kwargs = {}
+                if caption_type == "specs":
+                    caption_kwargs = {
+                        "caption": _caption(
+                            profile, source_info, output_info, display_name,
+                            used_two_pass=bitrate_plan.used_two_pass,
+                            passthrough_reason=automatic_passthrough_reason),
+                        "parse_mode": ParseMode.HTML,
+                    }
+                elif caption_type == "original":
+                    original_caption = getattr(original_message, "caption", None)
+                    if original_caption:
+                        caption_kwargs = {"caption": original_caption}
+                        original_entities = getattr(original_message, "caption_entities", None)
+                        if original_entities:
+                            caption_kwargs["caption_entities"] = original_entities
                 filename = _output_filename(file_name)
                 try:
                     with output_path.open("rb") as output_file:
                         await original_message.reply_video(
                             video=InputFile(output_file, filename=filename),
-                            caption=caption, parse_mode=ParseMode.HTML,
+                            **caption_kwargs,
                             reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             supports_streaming=True, read_timeout=300,
                             write_timeout=300, connect_timeout=60)
@@ -1659,7 +1678,7 @@ async def process_video(pending, profile, status_message,
                     with output_path.open("rb") as output_file:
                         await original_message.reply_document(
                             document=InputFile(output_file, filename=filename),
-                            caption=caption, parse_mode=ParseMode.HTML,
+                            **caption_kwargs,
                             reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             read_timeout=300, write_timeout=300, connect_timeout=60)
             if status_message:
@@ -1737,8 +1756,17 @@ async def post_init(application: Application):
         selection = asyncio.get_running_loop().create_future()
         if not awaiting_selection:
             selection.set_result((profile_id, include_audio, display_name))
+        try:
+            stored_entities = json.loads(row.get("caption_entities") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            stored_entities = []
+        original_entities = [
+            MessageEntity.de_json(entity, application.bot)
+            for entity in stored_entities if isinstance(entity, dict)
+        ]
         original = StoredTelegramMessage(
-            application.bot, row["chat_id"], row["original_message_id"])
+            application.bot, row["chat_id"], row["original_message_id"],
+            caption=row.get("caption"), caption_entities=original_entities)
         status = (StoredStatusMessage(application.bot, row["chat_id"], row["status_message_id"])
                   if row["status_message_id"] else None)
         if status:
