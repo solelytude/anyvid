@@ -73,6 +73,12 @@ class ForwardCommentLevelTests(unittest.TestCase):
         for value in ("", "6", "Level 4", "4.0", "please use 4", "/cancel"):
             self.assertIsNone(parse_level_comment(value))
 
+    def test_output_filename_preserves_original_base_name_and_uses_mp4(self):
+        from bot import _output_filename
+        self.assertEqual(_output_filename("holiday_clip.mov"), "holiday_clip.mp4")
+        self.assertEqual(_output_filename("folder\\camera_take.mkv"), "camera_take.mp4")
+        self.assertEqual(_output_filename(None), "video.mp4")
+
     def test_waiting_and_downloading_status_include_size_without_cancel_command(self):
         for stage in ("waiting", "downloading"):
             message = _status_text(stage, 1_572_864)
