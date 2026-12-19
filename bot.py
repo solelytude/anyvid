@@ -18,7 +18,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, filters)
 
-from encoder import EncodingError, encode_profile, passthrough_video
+from encoder import EncodingError, encode_profile, passthrough_video, probe_video
 from profiles import CUSTOM_PROFILE_ID, DEFAULT_PROFILE_ID, EncodingProfile, PROFILES
 from storage import SettingsStore
 
@@ -231,7 +231,7 @@ def _custom_editor_keyboard(token, config):
 
 def _cancel_keyboard(token):
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("Cancel", callback_data=f"canceljob:{token}")
+        InlineKeyboardButton("❌ Cancel", callback_data=f"canceljob:{token}")
     ]])
 
 
@@ -273,35 +273,42 @@ def video_keyboard(token):
             InlineKeyboardButton("Gif LQ", callback_data=f"gif:{token}:lq"),
             InlineKeyboardButton("0 (Custum)", callback_data=f"enc:{token}:0"),
         ],
-        [InlineKeyboardButton("Cancel", callback_data=f"canceljob:{token}")],
+        [InlineKeyboardButton("❌ Cancel", callback_data=f"canceljob:{token}")],
     ])
 
 def _mb(size):
     return f"{size / (1024 * 1024):.1f} MB"
 
 def _bitrate(value):
-    return f"{max(1, round(value / 1000))} kbps" if value else "Unknown"
+    return str(max(1, round(value / 1000))) if value else "Unknown"
+
 
 def _audio_description(info):
     if not info.has_audio:
         return "None"
     return f"{(info.audio_codec or 'Unknown').upper()} {_bitrate(info.audio_bitrate_bps)}"
 
-def _caption(profile, source, output, display_name=None, used_two_pass=None):
-    if profile.use_two_pass and used_two_pass is False:
-        method = " 1-pass (Forced)"
+
+def _caption(profile, source, output, display_name=None, used_two_pass=None,
+             passthrough_reason=None):
+    if passthrough_reason:
+        first_line = f"{passthrough_reason}  |  {source.video_codec}"
+    elif profile.profile_id == -1:
+        first_line = f"{display_name or profile.name}  |  {source.video_codec}"
     else:
-        method = " (2-pass)" if profile.use_two_pass else ""
-    lines = [f"{display_name or profile.name}{method}"]
-    if profile.profile_id != -1:
-        lines.extend([
-            f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
-            f"Video bitrate: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
-        ])
-    lines.extend([
+        level = 6 - profile.profile_id if profile.profile_id in PROFILES else 0
+        first_line = f"{display_name or profile.name}  |  {profile.video_codec}{level}"
+        if profile.use_two_pass and used_two_pass:
+            first_line += "  |  2-pass"
+        elif profile.use_two_pass and used_two_pass is False:
+            first_line += "  |  1-pass (Forced)"
+    lines = [
+        first_line,
+        f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
+        f"Video: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
         f"Audio: {_audio_description(source)} → {_audio_description(output)}",
         f"Size: {_mb(source.size_bytes)} → {_mb(output.size_bytes)}",
-    ])
+    ]
     return "<pre>" + "\n".join(lines) + "</pre>"
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -323,7 +330,7 @@ def _options_keyboard(is_admin=False):
     ]
     if is_admin:
         rows.insert(0, [InlineKeyboardButton("Manage Users", callback_data="option:users")])
-    rows.append([InlineKeyboardButton("Cancel", callback_data="option:cancel")])
+    rows.append([InlineKeyboardButton("❌ Cancel", callback_data="option:cancel")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -352,7 +359,7 @@ def _help_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("Errors and Causes", callback_data="help:errors")],
         [InlineKeyboardButton("Encoding Levels", callback_data="help:levels")],
-        [InlineKeyboardButton("Back", callback_data="help:options")],
+        [InlineKeyboardButton("⬅️ Back", callback_data="help:options")],
     ])
 
 
@@ -370,7 +377,7 @@ def _railway_errors_text():
 
 def _approx_video_bitrate_kbps(profile):
     if profile.video_bitrate_kbps:
-        return int(profile.video_bitrate_kbps)
+        return max(45, int(round(profile.video_bitrate_kbps / 10.0) * 10))
     total_bitrate_bps = (
         profile.target_kib_per_30_seconds * 1024 * 8 / 30 * 0.97
     )
@@ -454,7 +461,7 @@ def _level_editor_keyboard(token, config):
         for key, options in LEVEL_EDITOR_ROWS.items()]
     rows.append([
         InlineKeyboardButton("💾 Save Level", callback_data=f"les:{token}"),
-        InlineKeyboardButton("Back", callback_data="leback"),
+        InlineKeyboardButton("⬅️ Back", callback_data="leback"),
     ])
     return InlineKeyboardMarkup(rows)
 
@@ -463,17 +470,18 @@ async def _show_levels_editor(query, context):
     context.user_data.pop("levels_editor", None)
     rows = [[InlineKeyboardButton(f"Level {6 - pid}", callback_data=f"lelevel:{pid}")]
             for pid in sorted(PROFILES, reverse=True)]
-    rows.append([InlineKeyboardButton("Back", callback_data="option:back")])
+    rows.append([InlineKeyboardButton("⬅️ Back", callback_data="option:back")])
     await query.edit_message_text("Levels Editor\nChoose a predefined level:",
                                   reply_markup=InlineKeyboardMarkup(rows))
 
 
-async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                   query=None):
     if not _is_authorized(update):
         await _deny_access(update)
         return
     previous = context.user_data.get("custom_level_editor")
-    if previous and previous.get("message_id"):
+    if previous and previous.get("message_id") and not query:
         try:
             await context.bot.edit_message_reply_markup(
                 chat_id=update.effective_chat.id,
@@ -492,12 +500,18 @@ async def custom_level_placeholder(update: Update, context: ContextTypes.DEFAULT
                 config[row] = value
         config["passes"] = "2" if saved.get("two_pass") else "1"
     config["two_pass"] = config["passes"] == "2"
-    message = await update.effective_message.reply_text(
-        "Generate a custom encoding profile:", reply_markup=_custom_editor_keyboard(token, config))
+    if query:
+        message = query.message
+        await query.edit_message_text(
+            "Generate a custom encoding profile:",
+            reply_markup=_custom_editor_keyboard(token, config))
+    else:
+        message = await update.effective_message.reply_text(
+            "Generate a custom encoding profile:",
+            reply_markup=_custom_editor_keyboard(token, config))
     context.user_data["custom_level_editor"] = {
         "token": token, "config": config, "message_id": message.message_id,
     }
-
 
 async def show_default_compression(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
@@ -604,10 +618,10 @@ def _format_railway_usage(data):
 
 def _users_panel_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("Add User", callback_data="users:add"),
-         InlineKeyboardButton("Remove User", callback_data="users:remove")],
-        [InlineKeyboardButton("User List", callback_data="users:list")],
-        [InlineKeyboardButton("Back", callback_data="option:back")],
+        [InlineKeyboardButton("➕ Add Users", callback_data="users:add"),
+         InlineKeyboardButton("❌ Remove Users", callback_data="users:remove")],
+        [InlineKeyboardButton("🗒 Users List", callback_data="users:list")],
+        [InlineKeyboardButton("⬅️ Back", callback_data="option:back")],
     ])
 
 async def manage_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -666,6 +680,15 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             removed = store.remove_user(user_id)
             result = "User removed." if removed else "This user was not in the list."
+    message_id = context.user_data.get("user_admin_message_id")
+    if message_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=update.effective_chat.id, message_id=message_id,
+                text=result, reply_markup=_users_panel_keyboard())
+            return
+        except TelegramError:
+            context.user_data.pop("user_admin_message_id", None)
     await update.effective_message.reply_text(
         result, reply_markup=_users_panel_keyboard())
 
@@ -845,7 +868,6 @@ async def _flush_video_intake(application, generation):
         application.bot_data["video_intake_task"] = None
 
     for group in _group_intake_entries(batch):
-        is_album_batch = bool(group[0].get("media_group_id")) and len(group) > 1
         for entry in group:
             persisted = application.bot_data["store"].get_video_job(entry["token"])
             if not persisted or persisted["state"] == "cancelled":
@@ -871,10 +893,6 @@ async def _flush_video_intake(application, generation):
                     auto_profile_id = comment_profile_id
                     auto_include_audio = True
                     auto_display_name = _profile_display_name(auto_profile_id)
-                elif is_album_batch:
-                    auto_profile_id = default_profile
-                    auto_include_audio = default_include_audio
-                    auto_display_name = default_display_name
                 else:
                     auto_profile_id = None
                     auto_include_audio = True
@@ -919,15 +937,6 @@ async def _flush_video_intake(application, generation):
                 # arrival order and waits on this job's selection future.
                 application.bot_data["video_queue"].put_nowait(job)
                 queued = True
-                if auto_profile_id is None:
-                    try:
-                        application.create_task(_expire_video_menu(job, application))
-                    except Exception:
-                        logger.exception("Could not start the menu timeout; selecting the default profile.")
-                        if not job.selection.done():
-                            job.selection.set_result((
-                                default_profile, default_include_audio,
-                                default_display_name))
 
             except Exception:
                 logger.exception("Could not prepare a video queue entry.")
@@ -1003,7 +1012,18 @@ async def video_queue_worker(application):
                 store.delete_video_job(job.token)
                 pending_videos.pop(job.token, None)
                 continue
-            profile_id, include_audio, display_name = await job.selection
+            timeout_task = None
+            if not job.selection.done():
+                # Start the seven-second timer only when this job reaches the
+                # head of the FIFO queue. Its menu stays active while earlier
+                # jobs are downloading, encoding, and uploading.
+                timeout_task = application.create_task(
+                    _expire_video_menu(job, application))
+            try:
+                profile_id, include_audio, display_name = await job.selection
+            finally:
+                if timeout_task and not timeout_task.done():
+                    timeout_task.cancel()
 
             # The seven-second timeout chooses the default, but allow one
             # short network/update-delivery grace period before committing to it.
@@ -1215,7 +1235,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"Current default: {current_name}\nChoose your default encoding profile:",
                 reply_markup=profile_keyboard(current))
         elif target == "custom":
-            await custom_level_placeholder(update, context)
+            await custom_level_placeholder(update, context, query=query)
         elif target == "editor":
             await _show_levels_editor(query, context)
         elif target == "help":
@@ -1226,22 +1246,23 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("user_admin_action", None)
             await query.edit_message_text("Options menu closed.", reply_markup=None)
         elif target == "users" and _is_admin(update):
-            await manage_users(update, context)
+            context.user_data.pop("user_admin_action", None)
+            await query.edit_message_text(
+                "User management", reply_markup=_users_panel_keyboard())
         return
     if action == "help":
         target = parts[1] if len(parts) > 1 else ""
         if target == "errors":
             await query.edit_message_text(
-                _processing_errors_text(), parse_mode=ParseMode.HTML,
+                _processing_errors_text() + "\n\n" + _railway_errors_text(),
+                parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("Back", callback_data="help:back")]]))
-            await query.message.reply_text(
-                _railway_errors_text(), parse_mode=ParseMode.HTML)
+                    InlineKeyboardButton("⬅️ Back", callback_data="help:back")]]))
         elif target == "levels":
             await query.edit_message_text(
                 _encoding_levels_text(store, chat_id), parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("Back", callback_data="help:back")]]))
+                    InlineKeyboardButton("⬅️ Back", callback_data="help:back")]]))
         elif target == "back":
             await query.edit_message_text("Help", reply_markup=_help_keyboard())
         elif target == "options":
@@ -1288,7 +1309,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             f"Level {6 - session['profile_id']} settings saved.",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("Back to Levels Editor", callback_data="option:editor")]]))
+                InlineKeyboardButton("⬅️ Back to Levels Editor", callback_data="option:editor")]]))
         context.user_data.pop("levels_editor", None)
         return
     if action in {"cl", "cls", "clx"}:
@@ -1329,13 +1350,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text("Administrator only.")
             return
         operation = parts[1] if len(parts) > 1 else ""
-        if operation == "list":
+        if operation == "panel":
+            context.user_data.pop("user_admin_action", None)
+            context.user_data.pop("user_admin_message_id", None)
+            await query.edit_message_text(
+                "User management", reply_markup=_users_panel_keyboard())
+        elif operation == "list":
             await _show_user_list(query, store)
         elif operation in {"add", "remove"}:
             context.user_data["user_admin_action"] = operation
+            context.user_data["user_admin_message_id"] = query.message.message_id
             label = "add" if operation == "add" else "remove"
             await query.edit_message_text(
-                f"Send the Telegram numeric user ID to {label}.")
+                f"Send the Telegram numeric user ID to {label}.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("⬅️ Back", callback_data="users:panel")]]))
         return
     if action == "default":
         try:
@@ -1480,6 +1509,23 @@ async def process_video(pending, profile, status_message,
                         reply_markup=_cancel_keyboard(job_token) if job_token else None)
                     except TelegramError:
                         logger.warning("Could not update encoding status.")
+                automatic_passthrough_reason = None
+                if profile.profile_id != -1 and not (display_name or "").startswith("Gif "):
+                    probe = await probe_video(str(input_path), ffprobe_path=FFPROBE_PATH)
+                    threshold_kbps = (profile.video_bitrate_kbps
+                                       if profile.video_bitrate_kbps is not None
+                                       else _approx_video_bitrate_kbps(profile))
+                    source_rate = probe.video_bitrate_bps
+                    source_kbps = round(source_rate / 1000) if source_rate else None
+                    if source_rate is not None and source_rate < threshold_kbps * 1000:
+                        selected_level = (6 - profile.profile_id
+                                          if profile.profile_id in PROFILES else 0)
+                        automatic_passthrough_reason = (
+                            f"Passthrough ({source_kbps} kbps  > level {selected_level})")
+                        profile = EncodingProfile(
+                            -1, "Passthrough", "Video copy · Opus 20 kbps",
+                            0, 20, 0, False)
+                        include_audio = True
                 if profile.profile_id == -1:
                     source_info, output_info, bitrate_plan = await passthrough_video(
                         str(input_path), str(output_path),
@@ -1506,8 +1552,10 @@ async def process_video(pending, profile, status_message,
                             reply_markup=_cancel_keyboard(job_token) if job_token else None)
                     except TelegramError:
                         logger.warning("Could not update upload status.")
-                caption = _caption(profile, source_info, output_info, display_name,
-                                   used_two_pass=bitrate_plan.used_two_pass)
+                caption = _caption(
+                    profile, source_info, output_info, display_name,
+                    used_two_pass=bitrate_plan.used_two_pass,
+                    passthrough_reason=automatic_passthrough_reason)
                 filename = f"anyvid_{display_name or profile.name}.mp4".replace(" ", "_")
                 try:
                     with output_path.open("rb") as output_file:
@@ -1633,13 +1681,6 @@ async def post_init(application: Application):
         if awaiting_selection:
             pending_videos[token] = job
         application.bot_data["video_queue"].put_nowait(job)
-        if awaiting_selection:
-            try:
-                application.create_task(_expire_video_menu(job, application))
-            except Exception:
-                logger.exception("Could not restore the selection timeout; selecting the default profile.")
-                if not job.selection.done():
-                    job.selection.set_result((profile_id, include_audio, display_name))
 
     application.create_task(video_queue_worker(application))
     if not admin_ids:
