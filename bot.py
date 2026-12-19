@@ -653,6 +653,25 @@ def _users_panel_keyboard():
         [InlineKeyboardButton("⬅️ Back", callback_data="option:back")],
     ])
 
+
+def _remove_users_keyboard(store):
+    rows = [
+        [InlineKeyboardButton(str(user_id), callback_data=f"users:remove:{user_id}")]
+        for user_id in store.list_users() if not store.is_admin(user_id)
+    ]
+    rows.append([InlineKeyboardButton("⬅️ Back", callback_data="users:panel")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _show_removable_users(query, store, notice=None):
+    removable = [user_id for user_id in store.list_users()
+                 if not store.is_admin(user_id)]
+    body = (notice + "\\n\\n" if notice else "")
+    body += ("Select a user ID to remove:" if removable
+             else "No removable users.")
+    await query.edit_message_text(
+        body, reply_markup=_remove_users_keyboard(store))
+
 async def manage_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_admin(update):
         await _deny_access(update)
@@ -1273,6 +1292,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await custom_level_placeholder(update, context, query=query)
         elif target == "editor":
             await _show_levels_editor(query, context)
+        elif target == "captions":
+            caption_type = store.get_caption_type(chat_id)
+            await query.edit_message_text(
+                "Captions Types\\nChoose the caption for encoded videos:",
+                reply_markup=_caption_types_keyboard(caption_type))
         elif target == "help":
             await query.edit_message_text("Help", reply_markup=_help_keyboard())
         elif target == "cancel":
@@ -1380,6 +1404,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(_custom_profile_summary(config))
         context.user_data.pop("custom_level_editor", None)
         return
+    if action == "captiontype":
+        caption_type = parts[1] if len(parts) > 1 else ""
+        if caption_type not in {"specs", "original", "none"}:
+            return
+        store.set_caption_type(chat_id, caption_type)
+        await query.edit_message_text(
+            "Captions Types\\nChoose the caption for encoded videos:",
+            reply_markup=_caption_types_keyboard(caption_type))
+        return
     if action == "users":
         if not _is_admin(update):
             await query.edit_message_text("Administrator only.")
@@ -1392,14 +1425,25 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "User management", reply_markup=_users_panel_keyboard())
         elif operation == "list":
             await _show_user_list(query, store)
-        elif operation in {"add", "remove"}:
-            context.user_data["user_admin_action"] = operation
+        elif operation == "add":
+            context.user_data["user_admin_action"] = "add"
             context.user_data["user_admin_message_id"] = query.message.message_id
-            label = "add" if operation == "add" else "remove"
             await query.edit_message_text(
-                f"Send the Telegram numeric user ID to {label}.",
+                "Send user ID  |  Help: @userinfobot",
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("⬅️ Back", callback_data="users:panel")]]))
+        elif operation == "remove":
+            if len(parts) == 3 and parts[2].isdigit():
+                user_id = int(parts[2])
+                if store.is_admin(user_id):
+                    notice = "Administrators cannot be removed."
+                else:
+                    removed = store.remove_user(user_id)
+                    notice = (f"User {user_id} removed." if removed
+                              else f"User {user_id} was not in the authorized list.")
+                await _show_removable_users(query, store, notice)
+            else:
+                await _show_removable_users(query, store)
         return
     if action == "default":
         try:
