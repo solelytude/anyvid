@@ -292,9 +292,9 @@ def _audio_description(info):
 def _caption(profile, source, output, display_name=None, used_two_pass=None,
              passthrough_reason=None):
     if passthrough_reason:
-        first_line = f"{passthrough_reason}  |  copy"
+        first_line = f"{passthrough_reason}  |  {source.video_codec}"
     elif profile.profile_id == -1:
-        first_line = f"{display_name or profile.name}  |  copy"
+        first_line = f"{display_name or profile.name}  |  {source.video_codec}"
     else:
         level = 6 - profile.profile_id if profile.profile_id in PROFILES else 0
         first_line = f"{display_name or profile.name}  |  {profile.video_codec}{level}"
@@ -1512,7 +1512,9 @@ async def process_video(pending, profile, status_message,
                 automatic_passthrough_reason = None
                 if profile.profile_id != -1 and not (display_name or "").startswith("Gif "):
                     probe = await probe_video(str(input_path), ffprobe_path=FFPROBE_PATH)
-                    threshold_kbps = _approx_video_bitrate_kbps(profile)
+                    threshold_kbps = (profile.video_bitrate_kbps
+                                       if profile.video_bitrate_kbps is not None
+                                       else _approx_video_bitrate_kbps(profile))
                     source_rate = probe.video_bitrate_bps
                     source_kbps = round(source_rate / 1000) if source_rate else None
                     if source_rate is not None and source_rate < threshold_kbps * 1000:
