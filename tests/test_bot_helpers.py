@@ -202,6 +202,7 @@ class CustomProfileResolutionTests(unittest.TestCase):
         self.assertIn("Video:", caption)
         self.assertNotIn("Video bitrate:", caption)
         self.assertNotIn("kbps", caption)
+        self.assertTrue(caption.startswith("<pre>Passthrough  |  h264"))
         self.assertIn("Audio:", caption)
         self.assertIn("Size:", caption)
 
