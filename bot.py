@@ -1,5 +1,6 @@
 """Telegram front end for the AnyVid video compressor."""
 import asyncio
+import html
 import json
 import logging
 import os
@@ -12,7 +13,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from telegram import (BotCommand, BotCommandScopeChat, InlineKeyboardButton,
                       InlineKeyboardMarkup, InputFile, MenuButtonCommands,
-                      ReplyParameters, Update)
+                      MessageEntity, ReplyParameters, Update)
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
@@ -320,7 +321,7 @@ def _caption(profile, source, output, display_name=None, used_two_pass=None,
         f"Audio: {_audio_description(source)} → {_audio_description(output)}",
         f"Size: {_mb(source.size_bytes)} → {_mb(output.size_bytes)}",
     ]
-    return "<pre>" + "\n".join(lines) + "</pre>"
+    return "<code>" + html.escape("\n".join(lines), quote=False) + "</code>"
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
@@ -332,11 +333,28 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Use /options to view bot commands and /monthly for Railway resource usage.")
 
 
+def _caption_types_keyboard(current="specs"):
+    choices = [
+        ("specs", "Video's Specs"),
+        ("original", "Original Video's Caption"),
+        ("none", "No Caption"),
+    ]
+    rows = [
+        [InlineKeyboardButton(
+            ("✓ " if current == value else "") + label,
+            callback_data=f"captiontype:{value}")]
+        for value, label in choices
+    ]
+    rows.append([InlineKeyboardButton("⬅️ Back", callback_data="option:back")])
+    return InlineKeyboardMarkup(rows)
+
+
 def _options_keyboard(is_admin=False):
     rows = [
         [InlineKeyboardButton("Default Compression", callback_data="option:default")],
         [InlineKeyboardButton("Custom Level", callback_data="option:custom")],
         [InlineKeyboardButton("Levels Editor", callback_data="option:editor")],
+        [InlineKeyboardButton("Captions Types", callback_data="option:captions")],
         [InlineKeyboardButton("Help", callback_data="option:help")],
     ]
     if is_admin:
