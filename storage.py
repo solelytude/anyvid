@@ -242,10 +242,13 @@ class SettingsStore:
         self._connection.execute("""
             INSERT INTO video_jobs (
                 token, chat_id, user_id, file_id, file_unique_id, file_size, file_name,
-                original_message_id, media_group_id, status_message_id, state,
-                selected_profile_id, include_audio, display_name, menu_deadline
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                caption, caption_entities, original_message_id, media_group_id,
+                status_message_id, state, selected_profile_id, include_audio, display_name,
+                menu_deadline
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (token, int(chat_id), int(user_id), file_id, file_unique_id, file_size, file_name,
+              caption, (json.dumps(caption_entities, separators=(",", ":"))
+                        if caption_entities is not None else None),
               int(original_message_id), str(media_group_id) if media_group_id else None,
               status_message_id, state, selected_profile_id, int(bool(include_audio)),
               display_name, menu_deadline))
