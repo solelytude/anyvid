@@ -107,6 +107,23 @@ class SettingsStore:
             )
             self._connection.commit()
 
+        # Import newly configured environment IDs even on an existing database.
+        # Remember each import so a user removed in the panel is not re-added
+        # on every restart while the environment variable remains unchanged.
+        for user_id in initial_user_ids:
+            user_id = int(user_id)
+            key = f"env_user_imported:{user_id}"
+            imported = self._connection.execute(
+                "SELECT 1 FROM app_metadata WHERE key = ?", (key,)
+            ).fetchone()
+            if not imported:
+                self._connection.execute(
+                    "INSERT OR IGNORE INTO allowed_users (user_id) VALUES (?)", (user_id,)
+                )
+                self._connection.execute(
+                    "INSERT OR IGNORE INTO app_metadata (key, value) VALUES (?, '1')", (key,)
+                )
+
         # Administrators must always retain access.
         for user_id in admin_user_ids:
             self._connection.execute(
