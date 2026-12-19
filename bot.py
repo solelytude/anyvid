@@ -18,7 +18,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, filters)
 
-from encoder import EncodingError, encode_profile, passthrough_video
+from encoder import EncodingError, encode_profile, passthrough_video, probe_video
 from profiles import CUSTOM_PROFILE_ID, DEFAULT_PROFILE_ID, EncodingProfile, PROFILES
 from storage import SettingsStore
 
@@ -231,7 +231,7 @@ def _custom_editor_keyboard(token, config):
 
 def _cancel_keyboard(token):
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("Cancel", callback_data=f"canceljob:{token}")
+        InlineKeyboardButton("❌ Cancel", callback_data=f"canceljob:{token}")
     ]])
 
 
@@ -273,35 +273,42 @@ def video_keyboard(token):
             InlineKeyboardButton("Gif LQ", callback_data=f"gif:{token}:lq"),
             InlineKeyboardButton("0 (Custum)", callback_data=f"enc:{token}:0"),
         ],
-        [InlineKeyboardButton("Cancel", callback_data=f"canceljob:{token}")],
+        [InlineKeyboardButton("❌ Cancel", callback_data=f"canceljob:{token}")],
     ])
 
 def _mb(size):
     return f"{size / (1024 * 1024):.1f} MB"
 
 def _bitrate(value):
-    return f"{max(1, round(value / 1000))} kbps" if value else "Unknown"
+    return str(max(1, round(value / 1000))) if value else "Unknown"
+
 
 def _audio_description(info):
     if not info.has_audio:
         return "None"
     return f"{(info.audio_codec or 'Unknown').upper()} {_bitrate(info.audio_bitrate_bps)}"
 
-def _caption(profile, source, output, display_name=None, used_two_pass=None):
-    if profile.use_two_pass and used_two_pass is False:
-        method = " 1-pass (Forced)"
+
+def _caption(profile, source, output, display_name=None, used_two_pass=None,
+             passthrough_reason=None):
+    if passthrough_reason:
+        first_line = f"{passthrough_reason}  |  copy"
+    elif profile.profile_id == -1:
+        first_line = f"{display_name or profile.name}  |  copy"
     else:
-        method = " (2-pass)" if profile.use_two_pass else ""
-    lines = [f"{display_name or profile.name}{method}"]
-    if profile.profile_id != -1:
-        lines.extend([
-            f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
-            f"Video bitrate: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
-        ])
-    lines.extend([
+        level = 6 - profile.profile_id if profile.profile_id in PROFILES else 0
+        first_line = f"{display_name or profile.name}  |  {profile.video_codec}{level}"
+        if profile.use_two_pass and used_two_pass:
+            first_line += "  |  2-pass"
+        elif profile.use_two_pass and used_two_pass is False:
+            first_line += "  |  1-pass (Forced)"
+    lines = [
+        first_line,
+        f"Resolution: {source.width}×{source.height} → {output.width}×{output.height}",
+        f"Video: {_bitrate(source.video_bitrate_bps)} → {_bitrate(output.video_bitrate_bps)}",
         f"Audio: {_audio_description(source)} → {_audio_description(output)}",
         f"Size: {_mb(source.size_bytes)} → {_mb(output.size_bytes)}",
-    ])
+    ]
     return "<pre>" + "\n".join(lines) + "</pre>"
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -323,7 +330,7 @@ def _options_keyboard(is_admin=False):
     ]
     if is_admin:
         rows.insert(0, [InlineKeyboardButton("Manage Users", callback_data="option:users")])
-    rows.append([InlineKeyboardButton("Cancel", callback_data="option:cancel")])
+    rows.append([InlineKeyboardButton("❌ Cancel", callback_data="option:cancel")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -352,7 +359,7 @@ def _help_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("Errors and Causes", callback_data="help:errors")],
         [InlineKeyboardButton("Encoding Levels", callback_data="help:levels")],
-        [InlineKeyboardButton("Back", callback_data="help:options")],
+        [InlineKeyboardButton("⬅️ Back", callback_data="help:options")],
     ])
 
 
@@ -454,7 +461,7 @@ def _level_editor_keyboard(token, config):
         for key, options in LEVEL_EDITOR_ROWS.items()]
     rows.append([
         InlineKeyboardButton("💾 Save Level", callback_data=f"les:{token}"),
-        InlineKeyboardButton("Back", callback_data="leback"),
+        InlineKeyboardButton("⬅️ Back", callback_data="leback"),
     ])
     return InlineKeyboardMarkup(rows)
 
@@ -463,7 +470,7 @@ async def _show_levels_editor(query, context):
     context.user_data.pop("levels_editor", None)
     rows = [[InlineKeyboardButton(f"Level {6 - pid}", callback_data=f"lelevel:{pid}")]
             for pid in sorted(PROFILES, reverse=True)]
-    rows.append([InlineKeyboardButton("Back", callback_data="option:back")])
+    rows.append([InlineKeyboardButton("⬅️ Back", callback_data="option:back")])
     await query.edit_message_text("Levels Editor\nChoose a predefined level:",
                                   reply_markup=InlineKeyboardMarkup(rows))
 
@@ -604,10 +611,10 @@ def _format_railway_usage(data):
 
 def _users_panel_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("Add User", callback_data="users:add"),
-         InlineKeyboardButton("Remove User", callback_data="users:remove")],
-        [InlineKeyboardButton("User List", callback_data="users:list")],
-        [InlineKeyboardButton("Back", callback_data="option:back")],
+        [InlineKeyboardButton("➕ Add Users", callback_data="users:add"),
+         InlineKeyboardButton("❌ Remove Users", callback_data="users:remove")],
+        [InlineKeyboardButton("🗒 Users List", callback_data="users:list")],
+        [InlineKeyboardButton("⬅️ Back", callback_data="option:back")],
     ])
 
 async def manage_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1234,14 +1241,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text(
                 _processing_errors_text(), parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("Back", callback_data="help:back")]]))
+                    InlineKeyboardButton("⬅️ Back", callback_data="help:back")]]))
             await query.message.reply_text(
                 _railway_errors_text(), parse_mode=ParseMode.HTML)
         elif target == "levels":
             await query.edit_message_text(
                 _encoding_levels_text(store, chat_id), parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("Back", callback_data="help:back")]]))
+                    InlineKeyboardButton("⬅️ Back", callback_data="help:back")]]))
         elif target == "back":
             await query.edit_message_text("Help", reply_markup=_help_keyboard())
         elif target == "options":
@@ -1288,7 +1295,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             f"Level {6 - session['profile_id']} settings saved.",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("Back to Levels Editor", callback_data="option:editor")]]))
+                InlineKeyboardButton("⬅️ Back to Levels Editor", callback_data="option:editor")]]))
         context.user_data.pop("levels_editor", None)
         return
     if action in {"cl", "cls", "clx"}:
