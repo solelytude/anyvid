@@ -3,6 +3,7 @@ import unittest
 from bot import (CUSTOM_LEVEL_ROWS, LEVEL_EDITOR_ROWS, _caption, _custom_editor_keyboard,
                  _custom_row_text, _level_editor_keyboard, _options_keyboard, _help_keyboard,
                  _profile_display_name, _resolve_profile, _status_text, profile_keyboard,
+                 _encoding_levels_text, _approx_video_bitrate_kbps,
                  parse_level_comment, video_keyboard)
 from encoder import VideoInfo
 from profiles import EncodingProfile
@@ -32,13 +33,15 @@ class ForwardCommentLevelTests(unittest.TestCase):
     def test_custom_editor_is_one_button_only_menu_with_save_row(self):
         from bot import CUSTOM_LEVEL_DEFAULTS
         keyboard = _custom_editor_keyboard("abc", dict(CUSTOM_LEVEL_DEFAULTS))
-        self.assertEqual(len(keyboard.inline_keyboard), 8)
+        self.assertEqual(len(keyboard.inline_keyboard), 7)
         self.assertEqual(
             [len(row) for row in keyboard.inline_keyboard],
-            [2, 4, 5, 2, 5, 2, 1, 1],
+            [2, 4, 5, 2, 5, 2, 2],
         )
-        self.assertEqual(keyboard.inline_keyboard[-2][0].text, "❌ Cancell")
-        self.assertEqual(keyboard.inline_keyboard[-1][0].text, "💾 Save")
+        self.assertEqual(
+            [button.text for button in keyboard.inline_keyboard[-1]],
+            ["❌ Cancel", "💾 Save"],
+        )
         self.assertTrue(all(button.callback_data for row in keyboard.inline_keyboard
                             for button in row))
 
@@ -49,8 +52,11 @@ class ForwardCommentLevelTests(unittest.TestCase):
             "audio": "20", "preset": "medium", "passes": "1",
         }
         keyboard = _level_editor_keyboard("abc", config)
-        self.assertEqual(keyboard.inline_keyboard[-2][0].text, "💾 Save Level")
-        self.assertEqual(keyboard.inline_keyboard[-1][0].text, "Back")
+        self.assertEqual(
+            [button.text for button in keyboard.inline_keyboard[-1]],
+            ["💾 Save Level", "Back"],
+        )
+        self.assertNotIn("500 kbps", [button.text for row in keyboard.inline_keyboard for button in row])
         self.assertTrue(all(button.callback_data for row in keyboard.inline_keyboard
                             for button in row))
         self.assertFalse(any("KiB" in button.text for row in keyboard.inline_keyboard
@@ -60,7 +66,8 @@ class ForwardCommentLevelTests(unittest.TestCase):
         self.assertIn("Levels Editor", option_labels)
         self.assertNotIn("Levels Editor (Beta)", option_labels)
         self.assertNotIn("Levels Editor (Beta)", help_labels)
-        self.assertEqual(option_labels[-1], "Back")
+        self.assertEqual(option_labels[-1], "Cancel")
+        self.assertEqual(help_labels[-1], "Back")
 
     def test_non_level_comments_are_ignored(self):
         for value in ("", "6", "Level 4", "4.0", "please use 4", "/cancel"):
@@ -114,12 +121,53 @@ class CustomProfileResolutionTests(unittest.TestCase):
             self.assertEqual(_default_profile_choice(store, 10, -1), (-1, True, "Passthrough"))
             self.assertEqual(_default_profile_choice(store, 10, -2), (1, False, "Gif LQ"))
             self.assertEqual(_default_profile_choice(store, 10, -3), (2, False, "Gif MQ"))
-            self.assertEqual(_default_profile_choice(store, 10, 0), (2, True, "Compression Level: 4"))
+            self.assertEqual(_default_profile_choice(store, 10, 0), (0, True, "Compression Level: 0 (Custum)"))
             store.save_custom_profile(10, {
                 "codec": "x264", "bitrate": "180", "resolution": "360",
                 "audio": "20", "preset": "medium", "two_pass": False,
             })
             self.assertEqual(_default_profile_choice(store, 10, 0), (0, True, "Compression Level: 0 (Custum)"))
+            store.close()
+
+    def test_custom_level_uses_requested_default_profile_without_saving_first(self):
+        from bot import CUSTOM_LEVEL_DEFAULTS
+        self.assertEqual(CUSTOM_LEVEL_DEFAULTS, {
+            "codec": "x265", "bitrate": "135", "resolution": "360",
+            "audio": "20", "preset": "medium", "passes": "1",
+        })
+        profile = _resolve_profile(None, 123, 0)
+        self.assertEqual(profile.video_codec, "x265")
+        self.assertEqual(profile.video_bitrate_kbps, 135)
+        self.assertEqual(profile.max_dimension, 640)
+        self.assertEqual(profile.audio_bitrate_kbps, 20)
+        self.assertEqual(profile.preset, "medium")
+        self.assertFalse(profile.use_two_pass)
+
+    def test_encoding_levels_help_uses_resolution_names_and_approximate_bitrates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = SettingsStore(f"{folder}/settings.sqlite3")
+            text = _encoding_levels_text(store, 123)
+            self.assertIn("Resolution: 240p", text)
+            self.assertIn("Resolution: 360p", text)
+            self.assertIn("Video bitrate: ~130 kbps", text)
+            self.assertIn("Video bitrate: ~190 kbps", text)
+            self.assertIn("Preset: Medium  |  1-Pass", text)
+            self.assertNotIn("Max size target:", text)
+            self.assertNotIn("Encoding:", text)
+            self.assertNotIn("Target-based", text)
+            self.assertNotIn("640 px", text)
+            self.assertIn("Video bitrate: ~150 kbps", text)
+            store.close()
+
+    def test_approximate_bitrate_respects_fixed_and_target_based_profiles(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = SettingsStore(f"{folder}/settings.sqlite3")
+            self.assertEqual(_approx_video_bitrate_kbps(_resolve_profile(store, 1, 1)), 130)
+            store.save_level_profile(1, 1, {
+                "codec": "x265", "bitrate": "400", "resolution": "240",
+                "audio": "20", "preset": "medium", "passes": "1",
+            })
+            self.assertEqual(_approx_video_bitrate_kbps(_resolve_profile(store, 1, 1)), 400)
             store.close()
 
     def test_custom_bitrate_labels_keep_original_names_but_values_are_reduced(self):
