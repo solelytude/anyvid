@@ -94,3 +94,12 @@ GitHub Actions runs tests and Python syntax checks on pushes and pull requests.
 ## Persistent storage on Railway
 
 The user list, chat preferences, custom encoding profile (`/custum_level`), predefined level overrides (`/Levels_Editor`), and pending video queue are stored in `/app/data/settings.sqlite3`. The queue is recovered after a process restart, and interrupted jobs restart from the original Telegram file. Railway deployments without a mounted persistent volume may lose this database on redeploy or instance replacement. For durability across deployments, attach a Railway volume to the AnyVid service with mount path `/app/data`. Before attaching it, back up the existing `/app/data/settings.sqlite3`: mounting a volume at that path hides files already present in the container, so existing settings do not automatically move into the new volume. Restore the backup into the mounted volume before relying on it. Because the Docker image runs as a non-root user, set the Railway service variable `RAILWAY_RUN_UID=0` so the mounted volume is writable. Railway documents a 0.5 GB volume allowance on Free and Trial plans and bills used volume storage at its published per-GB rate; verify the current plan and usage-credit impact before attaching.
+
+
+## Original filenames and source cache
+
+Encoded output keeps the original filename stem and uses the `.mp4` extension required by the output container. The caption remains independent and is not changed to carry the filename.
+
+Downloaded Telegram source files are cached in the container's temporary directory for 30 minutes, keyed by Telegram's `file_unique_id`. Re-sending the same Telegram file during that window reuses the cached source rather than downloading it again. A background cleanup task removes expired files approximately once per minute. The cache is intentionally ephemeral and is cleared if the container is replaced or restarted; it does not require a persistent volume.
+
+Polling uses Telegram long polling with a 30-second `getUpdates` wait and a longer HTTP read timeout. The repeated outbound Telegram requests keep a Railway Free-plan service active under Railway's outbound-inactivity sleep policy. No synthetic health-check traffic or additional service is required.
