@@ -1501,21 +1501,26 @@ async def process_video(pending, profile, status_message,
         try:
             await context.bot.send_chat_action(chat_id=original_message.chat_id,
                                                 action=ChatAction.TYPING)
+            if status_message:
+                try:
+                    await status_message.edit_text(
+                        _status_text("downloading", file_size,
+                                     len(USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing"))) > 1),
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=_cancel_keyboard(job_token) if job_token else None)
+                except TelegramError:
+                    logger.warning("Could not update queued video status.")
             input_path, cache_hit = await get_cached_telegram_file(
                 context.bot, file_id, file_unique_id)
             if input_path.stat().st_size > MAX_INPUT_BYTES:
                 raise EncodingError("The downloaded file is larger than 20 MB.")
-            if status_message:
+            if cache_hit and status_message:
                 try:
-                    download_text = ("📦 Using cached original video..."
-                                     if cache_hit else _status_text(
-                                         "downloading", file_size,
-                                         len(USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing"))) > 1))
                     await status_message.edit_text(
-                        download_text, parse_mode=ParseMode.HTML,
+                        "📦 Using cached original video...",
                         reply_markup=_cancel_keyboard(job_token) if job_token else None)
                 except TelegramError:
-                    logger.warning("Could not update queued video status.")
+                    logger.warning("Could not update cached-video status.")
             with tempfile.TemporaryDirectory(prefix="anyvid_") as temporary_dir:
                 work_dir = Path(temporary_dir)
                 output_path = work_dir / f"anyvid_profile{profile.profile_id}.mp4"
