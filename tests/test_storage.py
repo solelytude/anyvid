@@ -80,8 +80,8 @@ class UserAccessStoreTests(unittest.TestCase):
     def test_video_queue_persists_across_database_reopen(self):
         self.store.add_video_job(
             token="job-1", chat_id=10, user_id=1159022476, file_id="telegram-file",
-            file_size=1024, file_name="clip.mp4", original_message_id=55,
-            status_message_id=56, state="queued", selected_profile_id=2,
+            file_size=1024, file_name="clip.mp4", file_unique_id="unique-clip",
+            original_message_id=55, status_message_id=56, state="queued", selected_profile_id=2,
             include_audio=True, display_name="Compression Level: 4")
         self.store.close()
         self.store = SettingsStore(self.database, admin_user_ids={1159022476})
@@ -89,6 +89,7 @@ class UserAccessStoreTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["token"], "job-1")
         self.assertEqual(rows[0]["original_message_id"], 55)
+        self.assertEqual(rows[0]["file_unique_id"], "unique-clip")
         self.assertEqual(rows[0]["selected_profile_id"], 2)
 
     def test_cancel_remaining_jobs_does_not_cancel_processing_job(self):

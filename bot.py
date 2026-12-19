@@ -19,6 +19,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, filters)
 
 from encoder import EncodingError, encode_profile, passthrough_video, probe_video
+from file_cache import CACHE_DIR, CACHE_TTL_SECONDS, cleanup_expired_cache, get_cached_telegram_file
 from profiles import CUSTOM_PROFILE_ID, DEFAULT_PROFILE_ID, EncodingProfile, PROFILES
 from storage import SettingsStore
 
@@ -59,12 +60,15 @@ class VideoJob:
     selection: asyncio.Future
     default_profile_id: int
     file_size: int | None = None
+    file_name: str | None = None
+    file_unique_id: str | None = None
     default_include_audio: bool = True
     default_display_name: str | None = None
 
     @property
     def pending(self):
-        return (self.chat_id, self.user_id, self.file_id, self.original_message, self.file_size)
+        return (self.chat_id, self.user_id, self.file_id, self.original_message,
+                self.file_size, self.file_name, self.file_unique_id)
 
 
 pending_videos: dict[str, VideoJob] = {}
@@ -278,6 +282,13 @@ def video_keyboard(token):
 
 def _mb(size):
     return f"{size / (1024 * 1024):.1f} MB"
+
+
+def _output_filename(original_name):
+    raw_name = str(original_name or "video").replace("\\", "/")
+    safe_name = Path(raw_name).name
+    stem = Path(safe_name).stem or "video"
+    return f"{stem}.mp4"
 
 def _bitrate(value):
     return str(max(1, round(value / 1000))) if value else "Unknown"
@@ -738,9 +749,11 @@ def parse_level_comment(text):
 
 def extract_video(message):
     if message.video:
-        return message.video.file_id, message.video.file_size, message.video.file_name
+        return (message.video.file_id, message.video.file_size, message.video.file_name,
+                message.video.file_unique_id)
     if message.document and (message.document.mime_type or "").startswith("video/"):
-        return message.document.file_id, message.document.file_size, message.document.file_name
+        return (message.document.file_id, message.document.file_size, message.document.file_name,
+                message.document.file_unique_id)
     return None
 
 def _group_intake_entries(entries):
@@ -922,6 +935,8 @@ async def _flush_video_intake(application, generation):
                     original_message=message, status_message=status,
                     selection=selection, default_profile_id=default_profile,
                     file_size=entry["file_size"],
+                    file_name=entry["file_name"],
+                    file_unique_id=entry["file_unique_id"],
                     default_include_audio=default_include_audio,
                     default_display_name=default_display_name)
                 if auto_profile_id is None:
@@ -962,7 +977,7 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     video_data = extract_video(message)
     if not video_data:
         return
-    file_id, file_size, file_name = video_data
+    file_id, file_size, file_name, file_unique_id = video_data
     if file_size and file_size > MAX_INPUT_BYTES:
         await message.reply_text("❌ " + DIAGNOSTICS["INPUT_TOO_LARGE"])
         return
@@ -978,6 +993,7 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "token": token, "chat_id": update.effective_chat.id,
         "user_id": update.effective_user.id, "file_id": file_id,
         "file_size": file_size, "file_name": file_name,
+        "file_unique_id": file_unique_id,
         "message": message, "media_group_id": message.media_group_id,
         "comment_profile_id": comment_profile_id,
     }
@@ -985,6 +1001,7 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     application.bot_data["store"].add_video_job(
         token=token, chat_id=entry["chat_id"], user_id=entry["user_id"],
         file_id=file_id, file_size=file_size, file_name=file_name,
+        file_unique_id=file_unique_id,
         original_message_id=message.message_id,
         media_group_id=message.media_group_id, state="intake",
         selected_profile_id=comment_profile_id)
@@ -1477,27 +1494,36 @@ async def process_video(pending, profile, status_message,
                         include_audio=True, display_name=None, job_token=None):
     _, _, file_id, original_message = pending[:4]
     file_size = pending[4] if len(pending) > 4 else None
+    file_name = pending[5] if len(pending) > 5 else None
+    file_unique_id = pending[6] if len(pending) > 6 else None
     async with encoding_semaphore:
         stage = "download"
         try:
+            await context.bot.send_chat_action(chat_id=original_message.chat_id,
+                                                action=ChatAction.TYPING)
             if status_message:
                 try:
                     await status_message.edit_text(
-                        _status_text("downloading", file_size, len(USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing"))) > 1),
+                        _status_text("downloading", file_size,
+                                     len(USER_STORE.list_video_jobs(("intake", "queued", "waiting_selection", "processing"))) > 1),
                         parse_mode=ParseMode.HTML,
                         reply_markup=_cancel_keyboard(job_token) if job_token else None)
                 except TelegramError:
                     logger.warning("Could not update queued video status.")
-            await context.bot.send_chat_action(chat_id=original_message.chat_id,
-                                                action=ChatAction.TYPING)
+            input_path, cache_hit = await get_cached_telegram_file(
+                context.bot, file_id, file_unique_id)
+            if input_path.stat().st_size > MAX_INPUT_BYTES:
+                raise EncodingError("The downloaded file is larger than 20 MB.")
+            if cache_hit and status_message:
+                try:
+                    await status_message.edit_text(
+                        "📦 Using cached original video...",
+                        reply_markup=_cancel_keyboard(job_token) if job_token else None)
+                except TelegramError:
+                    logger.warning("Could not update cached-video status.")
             with tempfile.TemporaryDirectory(prefix="anyvid_") as temporary_dir:
                 work_dir = Path(temporary_dir)
-                input_path = work_dir / "input_video"
                 output_path = work_dir / f"anyvid_profile{profile.profile_id}.mp4"
-                telegram_file = await context.bot.get_file(file_id)
-                await telegram_file.download_to_drive(custom_path=str(input_path))
-                if input_path.stat().st_size > MAX_INPUT_BYTES:
-                    raise EncodingError("The downloaded file is larger than 20 MB.")
                 stage = "encode"
                 multiple = len(USER_STORE.list_video_jobs(("queued", "waiting_selection", "processing"))) > 1
                 level_label = display_name or f"Compression Level: {6 - profile.profile_id}"
@@ -1556,7 +1582,7 @@ async def process_video(pending, profile, status_message,
                     profile, source_info, output_info, display_name,
                     used_two_pass=bitrate_plan.used_two_pass,
                     passthrough_reason=automatic_passthrough_reason)
-                filename = f"anyvid_{display_name or profile.name}.mp4".replace(" ", "_")
+                filename = _output_filename(file_name)
                 try:
                     with output_path.open("rb") as output_file:
                         await original_message.reply_video(
@@ -1677,12 +1703,14 @@ async def post_init(application: Application):
             file_id=row["file_id"], original_message=original,
             status_message=status, selection=selection,
             default_profile_id=profile_id, file_size=row["file_size"],
+            file_name=row.get("file_name"), file_unique_id=row.get("file_unique_id"),
             default_include_audio=include_audio, default_display_name=display_name)
         if awaiting_selection:
             pending_videos[token] = job
         application.bot_data["video_queue"].put_nowait(job)
 
     application.create_task(video_queue_worker(application))
+    application.create_task(_cache_cleanup_worker())
     if not admin_ids:
         logger.error("No administrator ID configured; user management is disabled.")
     if not ALLOWED_USER_IDS:
@@ -1698,6 +1726,18 @@ async def post_init(application: Application):
         await application.bot.set_my_commands(
             admin_commands, scope=BotCommandScopeChat(chat_id=admin_id))
     await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+
+async def _cache_cleanup_worker():
+    """Remove expired cached originals without relying on another upload."""
+    while True:
+        try:
+            removed = cleanup_expired_cache(CACHE_DIR, CACHE_TTL_SECONDS)
+            if removed:
+                logger.info("Removed %s expired cached source file(s).", removed)
+        except Exception:
+            logger.exception("Cache cleanup failed.")
+        await asyncio.sleep(60)
+
 
 def main():
     if not BOT_TOKEN:
@@ -1717,7 +1757,18 @@ def main():
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_admin_text))
     application.add_handler(MessageHandler(filters.VIDEO | filters.Document.VIDEO, receive_video))
     logger.info("AnyVid bot is starting.")
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
+    # Telegram long polling makes outbound requests continuously. A 30-second
+    # getUpdates wait remains comfortably below Railway's idle-sleep threshold.
+    application.run_polling(
+        allowed_updates=Update.ALL_TYPES,
+        timeout=30,
+        read_timeout=40,
+        write_timeout=30,
+        connect_timeout=15,
+        pool_timeout=15,
+        bootstrap_retries=-1,
+        drop_pending_updates=False,
+    )
 
 if __name__ == "__main__":
     main()

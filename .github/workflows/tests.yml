@@ -2,7 +2,7 @@ name: Python tests
 
 on:
   push:
-    branches: [main, feature/sqlite-queue-cancellation, feature/status-replies-level-comments]
+    branches: [main, feature/sqlite-queue-cancellation, feature/status-replies-level-comments, preserve-filenames-cache-and-polling]
   pull_request:
     branches: [main]
 
