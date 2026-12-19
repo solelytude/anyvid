@@ -213,6 +213,7 @@ class CustomProfileResolutionTests(unittest.TestCase):
         self.assertTrue(caption.startswith("<code>Passthrough  |  h264"))
         self.assertTrue(caption.endswith("</code>"))
         self.assertNotIn("<pre>", caption)
+        self.assertEqual(caption.count("<code>"), 5)
         self.assertIn("Audio:", caption)
         self.assertIn("Size:", caption)
 
