@@ -123,6 +123,25 @@ class SettingsStore:
         ).fetchone()
         return int(row[0]) if row else 2
 
+    def get_caption_type(self, chat_id: int) -> str:
+        row = self._connection.execute(
+            "SELECT caption_type FROM chat_settings WHERE chat_id = ?",
+            (int(chat_id),),
+        ).fetchone()
+        value = str(row[0]) if row else "specs"
+        return value if value in {"specs", "original", "none"} else "specs"
+
+    def set_caption_type(self, chat_id: int, caption_type: str) -> None:
+        if caption_type not in {"specs", "original", "none"}:
+            raise ValueError("Unsupported caption type.")
+        self._connection.execute("""
+            INSERT INTO chat_settings (chat_id, caption_type)
+            VALUES (?, ?)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                caption_type = excluded.caption_type
+        """, (int(chat_id), caption_type))
+        self._connection.commit()
+
     def set_default_profile(self, chat_id: int, profile_id: int) -> None:
         self._connection.execute("""
             INSERT INTO chat_settings (chat_id, default_profile_id)
