@@ -24,7 +24,7 @@ class ForwardCommentLevelTests(unittest.TestCase):
         buttons = video_keyboard("abc").inline_keyboard[1]
         self.assertEqual([button.text for button in buttons],
                          ["Passthrough", "Gif MQ", "Gif LQ", "0 (Custum)"])
-        self.assertEqual(video_keyboard("abc").inline_keyboard[2][0].text, "Cancel")
+        self.assertEqual(video_keyboard("abc").inline_keyboard[2][0].text, "❌ Cancel")
         self.assertEqual(
             [button.text for button in profile_keyboard().inline_keyboard[1] + profile_keyboard().inline_keyboard[2]],
             ["Gif LQ", "Gif MQ", "0 Custom", "Passthrough"],
@@ -54,7 +54,7 @@ class ForwardCommentLevelTests(unittest.TestCase):
         keyboard = _level_editor_keyboard("abc", config)
         self.assertEqual(
             [button.text for button in keyboard.inline_keyboard[-1]],
-            ["💾 Save Level", "Back"],
+            ["💾 Save Level", "⬅️ Back"],
         )
         self.assertNotIn("500 kbps", [button.text for row in keyboard.inline_keyboard for button in row])
         self.assertTrue(all(button.callback_data for row in keyboard.inline_keyboard
@@ -66,8 +66,8 @@ class ForwardCommentLevelTests(unittest.TestCase):
         self.assertIn("Levels Editor", option_labels)
         self.assertNotIn("Levels Editor (Beta)", option_labels)
         self.assertNotIn("Levels Editor (Beta)", help_labels)
-        self.assertEqual(option_labels[-1], "Cancel")
-        self.assertEqual(help_labels[-1], "Back")
+        self.assertEqual(option_labels[-1], "❌ Cancel")
+        self.assertEqual(help_labels[-1], "⬅️ Back")
 
     def test_non_level_comments_are_ignored(self):
         for value in ("", "6", "Level 4", "4.0", "please use 4", "/cancel"):
@@ -108,7 +108,7 @@ class CustomProfileResolutionTests(unittest.TestCase):
             profile = _resolve_profile(store, 123, 3)
             self.assertEqual(profile.video_codec, "x265")
             self.assertEqual(profile.max_dimension, 1280)
-            self.assertEqual(profile.target_kib_per_30_seconds, 1200)
+            self.assertEqual(profile.target_kib_per_30_seconds, 840)
             self.assertEqual(profile.audio_bitrate_kbps, 40)
             self.assertEqual(profile.preset, "slower")
             self.assertTrue(profile.use_two_pass)
@@ -185,8 +185,10 @@ class CustomProfileResolutionTests(unittest.TestCase):
         source = VideoInfo(3.0, 1280, 720, True, 100000, "h264", 500000, "aac", 64000)
         output = VideoInfo(3.0, 1280, 720, True, 100000, "h264", 500000, "opus", 20000)
         caption = _caption(profile, source, output, "Passthrough")
-        self.assertNotIn("Resolution:", caption)
+        self.assertIn("Resolution:", caption)
+        self.assertIn("Video:", caption)
         self.assertNotIn("Video bitrate:", caption)
+        self.assertNotIn("kbps", caption)
         self.assertIn("Audio:", caption)
         self.assertIn("Size:", caption)
 
@@ -195,7 +197,9 @@ class CustomProfileResolutionTests(unittest.TestCase):
         source = VideoInfo(3.0, 1280, 720, True, 100000, "h264", 500000, "aac", 64000)
         output = VideoInfo(3.0, 426, 240, True, 50000, "h264", 100000, "opus", 20000)
         caption = _caption(profile, source, output, "Compression Level: 5", used_two_pass=False)
-        self.assertTrue(caption.startswith("<pre>Compression Level: 5 1-pass (Forced)"))
+        self.assertTrue(caption.startswith("<pre>Compression Level: 5  |  x2645  |  1-pass (Forced)"))
+        self.assertIn("Video:", caption)
+        self.assertNotIn("kbps", caption)
 
 if __name__ == "__main__":
     unittest.main()
