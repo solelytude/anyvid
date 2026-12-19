@@ -321,7 +321,9 @@ def _caption(profile, source, output, display_name=None, used_two_pass=None,
         f"Audio: {_audio_description(source)} → {_audio_description(output)}",
         f"Size: {_mb(source.size_bytes)} → {_mb(output.size_bytes)}",
     ]
-    return "<code>" + html.escape("\n".join(lines), quote=False) + "</code>"
+    return "\n".join(
+        f"<code>{html.escape(line, quote=False)}</code>" for line in lines
+    )
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
