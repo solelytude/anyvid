@@ -18,6 +18,8 @@ A private Telegram video compression bot powered by FFmpeg.
 - Shows the compression menu for seven seconds; an exact level digit (0–5) in the Telegram forward comment immediately before a single video selects that level directly. Level 0 selects the saved custom profile.
 - Supports /cancel, /cancel_remainings, and /cancel_all for queue control.
 - Displays /options with command descriptions and /help with diagnostic explanations.
+- Lets each chat choose encoded-video captions: Video's Specs, Original Video's Caption, or No Caption.
+- Uses inline monospace formatting for generated specifications without a preformatted code-block container.
 - Provides Railway workspace resource usage and billing-cycle reset information through /monthly.
 - Uses predefined diagnostic codes for common download, encoding, validation, and upload failures.
 
@@ -38,6 +40,15 @@ Level 5 targets 30% less data than Level 4 and uses two-pass encoding. Target si
 Use `/custum_level` from `/options` to configure the custom profile. Each setting row is presented in its own message and edits that same message when a new option is selected. The profile is saved only when **💾 Save** is pressed. The custom profile is stored per chat and appears as **0 Custom** beside Gif LQ and Gif MQ in the video menu. A forward comment containing exactly `0` selects it directly.
 
 The custom menu offers x264 or x265; video bitrates of approximately 150, 200, 270, or 350 kbps; 240p, 360p, 480p, 540p, or 720p; Opus 20 or 40 kbps; Fast, Medium, Slow, Slower, or Placebo; and one- or two-pass encoding. The selected video bitrate is applied directly to the video stream; audio bitrate is separate.
+
+## Caption types
+
+Open Captions Types from /options to select the output caption for the current chat:
+- **Video's Specs** — generated source/output specifications in inline monospace formatting (not a preformatted code block).
+- **Original Video's Caption** — copies the original video's caption and Telegram formatting entities to the encoded output.
+- **No Caption** — sends the encoded video without a caption.
+
+The default is **Video's Specs**. This preference is stored per chat in SQLite. Original caption text and formatting entities are stored with queued jobs so the selected mode also works after a bot restart.
 
 ## Requirements
 - Python 3.11+
@@ -93,7 +104,7 @@ GitHub Actions runs tests and Python syntax checks on pushes and pull requests.
 
 ## Persistent storage on Railway
 
-The user list, chat preferences, custom encoding profile (`/custum_level`), predefined level overrides (`/Levels_Editor`), and pending video queue are stored in `/app/data/settings.sqlite3`. The queue is recovered after a process restart, and interrupted jobs restart from the original Telegram file. Railway deployments without a mounted persistent volume may lose this database on redeploy or instance replacement. For durability across deployments, attach a Railway volume to the AnyVid service with mount path `/app/data`. Before attaching it, back up the existing `/app/data/settings.sqlite3`: mounting a volume at that path hides files already present in the container, so existing settings do not automatically move into the new volume. Restore the backup into the mounted volume before relying on it. Because the Docker image runs as a non-root user, set the Railway service variable `RAILWAY_RUN_UID=0` so the mounted volume is writable. Railway documents a 0.5 GB volume allowance on Free and Trial plans and bills used volume storage at its published per-GB rate; verify the current plan and usage-credit impact before attaching.
+The user list, chat preferences (including caption type), custom encoding profile (`/custum_level`), predefined level overrides (`/Levels_Editor`), and pending video queue are stored in `/app/data/settings.sqlite3`. The queue is recovered after a process restart, and interrupted jobs restart from the original Telegram file. Railway deployments without a mounted persistent volume may lose this database on redeploy or instance replacement. For durability across deployments, attach a Railway volume to the AnyVid service with mount path `/app/data`. Before attaching it, back up the existing `/app/data/settings.sqlite3`: mounting a volume at that path hides files already present in the container, so existing settings do not automatically move into the new volume. Restore the backup into the mounted volume before relying on it. Because the Docker image runs as a non-root user, set the Railway service variable `RAILWAY_RUN_UID=0` so the mounted volume is writable. Railway documents a 0.5 GB volume allowance on Free and Trial plans and bills used volume storage at its published per-GB rate; verify the current plan and usage-credit impact before attaching.
 
 
 ## Original filenames and source cache
