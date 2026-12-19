@@ -1005,10 +1005,13 @@ async def video_queue_worker(application):
                 continue
             profile_id, include_audio, display_name = await job.selection
 
-            # Give a callback update already waiting in the event loop one
-            # chance to persist its selection after the seven-second timeout.
-            await asyncio.sleep(0)
+            # The seven-second timeout chooses the default, but allow one
+            # short network/update-delivery grace period before committing to it.
             row = store.get_video_job(job.token)
+            if (row and row["state"] == "waiting_selection"
+                    and row["selected_profile_id"] is None):
+                await asyncio.sleep(1.0)
+                row = store.get_video_job(job.token)
             if not row or row["state"] == "cancelled":
                 if job.status_message:
                     try:
