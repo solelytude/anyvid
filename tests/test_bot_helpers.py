@@ -6,7 +6,7 @@ from bot import (CUSTOM_LEVEL_ROWS, LEVEL_EDITOR_ROWS, _caption, _custom_editor_
                  _encoding_levels_text, _approx_video_bitrate_kbps,
                  parse_level_comment, video_keyboard)
 from encoder import VideoInfo
-from profiles import EncodingProfile
+from profiles import EncodingProfile, PROFILES
 from storage import SettingsStore
 import tempfile
 
@@ -81,6 +81,19 @@ class ForwardCommentLevelTests(unittest.TestCase):
 
 
 class CustomProfileResolutionTests(unittest.TestCase):
+    def test_updated_predefined_profile_defaults(self):
+        self.assertEqual([PROFILES[i].video_codec for i in range(1, 6)],
+                         ["x265", "x265", "x264", "x264", "x265"])
+        self.assertEqual([PROFILES[i].max_dimension for i in range(1, 6)],
+                         [426, 640, 640, 854, 960])
+        self.assertEqual([PROFILES[i].target_kib_per_30_seconds for i in range(1, 6)],
+                         [560, 800, 840, 1260, 1820])
+        self.assertEqual([PROFILES[i].audio_bitrate_kbps for i in range(1, 6)],
+                         [20, 20, 20, 20, 20])
+        self.assertEqual(
+            [_approx_video_bitrate_kbps(PROFILES[i]) for i in range(1, 6)],
+            [130, 190, 200, 300, 460],
+        )
     def test_saved_custom_profile_resolves_to_x265_settings(self):
         with tempfile.TemporaryDirectory() as folder:
             store = SettingsStore(f"{folder}/settings.sqlite3")
