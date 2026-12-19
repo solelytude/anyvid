@@ -879,8 +879,7 @@ async def _flush_video_intake(application, generation):
                     state="waiting_selection" if auto_profile_id is None else "queued",
                     selected_profile_id=auto_profile_id,
                     include_audio=auto_include_audio if auto_profile_id is not None else True,
-                    display_name=auto_display_name,
-                    menu_deadline=deadline)
+                    display_name=auto_display_name)
                 if auto_profile_id is not None:
                     application.bot_data["video_queue"].put_nowait(job)
                 queued = True
