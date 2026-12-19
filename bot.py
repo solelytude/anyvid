@@ -1742,7 +1742,18 @@ async def _cache_cleanup_worker():
 def main():
     if not BOT_TOKEN:
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing. Set it in your environment variables.")
-    application = (Application.builder().token(BOT_TOKEN).post_init(post_init).build())
+    application = (
+        Application.builder()
+        .token(BOT_TOKEN)
+        .post_init(post_init)
+        # getUpdates HTTP timeouts belong to the builder in PTB 21.x/22.x,
+        # not to Application.run_polling().
+        .get_updates_read_timeout(40)
+        .get_updates_write_timeout(30)
+        .get_updates_connect_timeout(15)
+        .get_updates_pool_timeout(15)
+        .build()
+    )
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("options", options_menu))
     application.add_handler(CommandHandler("help", help_menu))
@@ -1762,10 +1773,6 @@ def main():
     application.run_polling(
         allowed_updates=Update.ALL_TYPES,
         timeout=30,
-        read_timeout=40,
-        write_timeout=30,
-        connect_timeout=15,
-        pool_timeout=15,
         bootstrap_retries=-1,
         drop_pending_updates=False,
     )
