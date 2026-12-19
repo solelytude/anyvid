@@ -73,6 +73,18 @@ class SettingsStore:
         }
         if "file_unique_id" not in video_job_columns:
             self._connection.execute("ALTER TABLE video_jobs ADD COLUMN file_unique_id TEXT")
+        if "caption" not in video_job_columns:
+            self._connection.execute("ALTER TABLE video_jobs ADD COLUMN caption TEXT")
+        if "caption_entities" not in video_job_columns:
+            self._connection.execute("ALTER TABLE video_jobs ADD COLUMN caption_entities TEXT")
+
+        chat_settings_columns = {
+            row[1] for row in self._connection.execute("PRAGMA table_info(chat_settings)")
+        }
+        if "caption_type" not in chat_settings_columns:
+            self._connection.execute(
+                "ALTER TABLE chat_settings ADD COLUMN caption_type TEXT NOT NULL DEFAULT 'specs'"
+            )
 
         self._connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_video_jobs_state_order ON video_jobs(state, queue_order)"
