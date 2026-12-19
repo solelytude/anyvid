@@ -30,7 +30,13 @@ def keyboard(prefix, selected=None):
 
 class VoiceStore:
     def __init__(self, path):
-        self.shared = SettingsStore(str(path))
+        admins = shared._parse_allowed_user_ids(os.getenv("BOT_ADMIN_IDS", ""))
+        if not admins:
+            first = next((int(x.strip()) for x in os.getenv("ALLOWED_USER_IDS", "").split(",")
+                          if x.strip().isdigit() and int(x.strip()) > 0), None)
+            admins = {first} if first else set()
+        self.shared = SettingsStore(str(path), initial_user_ids=shared.ALLOWED_USER_IDS,
+                                    admin_user_ids=admins)
         self.db = self.shared._connection
         self.db.execute("CREATE TABLE IF NOT EXISTS voice_defaults (chat_id INTEGER PRIMARY KEY, level INTEGER NOT NULL)")
         self.db.execute("""CREATE TABLE IF NOT EXISTS voice_jobs (
@@ -226,6 +232,7 @@ async def init(app):
     store = VoiceStore(shared.DATABASE_PATH)
     app.bot_data["voice_store"] = store
     app.bot_data["store"] = store.shared
+    shared.USER_STORE = store.shared
     app.bot_data["wake"] = asyncio.Event()
     await app.bot.set_my_commands([BotCommand("start", "Start AnyVoice"),
                                    BotCommand("options", "Default encode level"),
