@@ -54,6 +54,7 @@ class SettingsStore:
                 chat_id INTEGER NOT NULL,
                 user_id INTEGER NOT NULL,
                 file_id TEXT NOT NULL,
+                file_unique_id TEXT,
                 file_size INTEGER,
                 file_name TEXT,
                 original_message_id INTEGER NOT NULL,
@@ -67,6 +68,12 @@ class SettingsStore:
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        video_job_columns = {
+            row[1] for row in self._connection.execute("PRAGMA table_info(video_jobs)")
+        }
+        if "file_unique_id" not in video_job_columns:
+            self._connection.execute("ALTER TABLE video_jobs ADD COLUMN file_unique_id TEXT")
+
         self._connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_video_jobs_state_order ON video_jobs(state, queue_order)"
         )
@@ -196,17 +203,17 @@ class SettingsStore:
 
 
     def add_video_job(self, *, token, chat_id, user_id, file_id, file_size,
-                      file_name, original_message_id, media_group_id=None,
+                      file_name, original_message_id, file_unique_id=None, media_group_id=None,
                       status_message_id=None, state="queued",
                       selected_profile_id=None, include_audio=True,
                       display_name=None, menu_deadline=None):
         self._connection.execute("""
             INSERT INTO video_jobs (
-                token, chat_id, user_id, file_id, file_size, file_name,
+                token, chat_id, user_id, file_id, file_unique_id, file_size, file_name,
                 original_message_id, media_group_id, status_message_id, state,
                 selected_profile_id, include_audio, display_name, menu_deadline
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (token, int(chat_id), int(user_id), file_id, file_size, file_name,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (token, int(chat_id), int(user_id), file_id, file_unique_id, file_size, file_name,
               int(original_message_id), str(media_group_id) if media_group_id else None,
               status_message_id, state, selected_profile_id, int(bool(include_audio)),
               display_name, menu_deadline))
