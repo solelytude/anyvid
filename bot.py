@@ -868,7 +868,6 @@ async def _flush_video_intake(application, generation):
         application.bot_data["video_intake_task"] = None
 
     for group in _group_intake_entries(batch):
-        is_album_batch = bool(group[0].get("media_group_id")) and len(group) > 1
         for entry in group:
             persisted = application.bot_data["store"].get_video_job(entry["token"])
             if not persisted or persisted["state"] == "cancelled":
@@ -894,10 +893,6 @@ async def _flush_video_intake(application, generation):
                     auto_profile_id = comment_profile_id
                     auto_include_audio = True
                     auto_display_name = _profile_display_name(auto_profile_id)
-                elif is_album_batch:
-                    auto_profile_id = default_profile
-                    auto_include_audio = default_include_audio
-                    auto_display_name = default_display_name
                 else:
                     auto_profile_id = None
                     auto_include_audio = True
@@ -942,15 +937,6 @@ async def _flush_video_intake(application, generation):
                 # arrival order and waits on this job's selection future.
                 application.bot_data["video_queue"].put_nowait(job)
                 queued = True
-                if auto_profile_id is None:
-                    try:
-                        application.create_task(_expire_video_menu(job, application))
-                    except Exception:
-                        logger.exception("Could not start the menu timeout; selecting the default profile.")
-                        if not job.selection.done():
-                            job.selection.set_result((
-                                default_profile, default_include_audio,
-                                default_display_name))
 
             except Exception:
                 logger.exception("Could not prepare a video queue entry.")
@@ -1026,7 +1012,18 @@ async def video_queue_worker(application):
                 store.delete_video_job(job.token)
                 pending_videos.pop(job.token, None)
                 continue
-            profile_id, include_audio, display_name = await job.selection
+            timeout_task = None
+            if not job.selection.done():
+                # Start the seven-second timer only when this job reaches the
+                # head of the FIFO queue. Its menu stays active while earlier
+                # jobs are downloading, encoding, and uploading.
+                timeout_task = application.create_task(
+                    _expire_video_menu(job, application))
+            try:
+                profile_id, include_audio, display_name = await job.selection
+            finally:
+                if timeout_task and not timeout_task.done():
+                    timeout_task.cancel()
 
             # The seven-second timeout chooses the default, but allow one
             # short network/update-delivery grace period before committing to it.
@@ -1512,6 +1509,21 @@ async def process_video(pending, profile, status_message,
                         reply_markup=_cancel_keyboard(job_token) if job_token else None)
                     except TelegramError:
                         logger.warning("Could not update encoding status.")
+                automatic_passthrough_reason = None
+                if profile.profile_id != -1 and not (display_name or "").startswith("Gif "):
+                    probe = await probe_video(str(input_path), ffprobe_path=FFPROBE_PATH)
+                    threshold_kbps = _approx_video_bitrate_kbps(profile)
+                    source_rate = probe.video_bitrate_bps
+                    source_kbps = round(source_rate / 1000) if source_rate else None
+                    if source_rate is not None and source_rate < threshold_kbps * 1000:
+                        selected_level = (6 - profile.profile_id
+                                          if profile.profile_id in PROFILES else 0)
+                        automatic_passthrough_reason = (
+                            f"Passthrough ({source_kbps} kbps  > level {selected_level})")
+                        profile = EncodingProfile(
+                            -1, "Passthrough", "Video copy · Opus 20 kbps",
+                            0, 20, 0, False)
+                        include_audio = True
                 if profile.profile_id == -1:
                     source_info, output_info, bitrate_plan = await passthrough_video(
                         str(input_path), str(output_path),
@@ -1538,8 +1550,10 @@ async def process_video(pending, profile, status_message,
                             reply_markup=_cancel_keyboard(job_token) if job_token else None)
                     except TelegramError:
                         logger.warning("Could not update upload status.")
-                caption = _caption(profile, source_info, output_info, display_name,
-                                   used_two_pass=bitrate_plan.used_two_pass)
+                caption = _caption(
+                    profile, source_info, output_info, display_name,
+                    used_two_pass=bitrate_plan.used_two_pass,
+                    passthrough_reason=automatic_passthrough_reason)
                 filename = f"anyvid_{display_name or profile.name}.mp4".replace(" ", "_")
                 try:
                     with output_path.open("rb") as output_file:
@@ -1665,13 +1679,6 @@ async def post_init(application: Application):
         if awaiting_selection:
             pending_videos[token] = job
         application.bot_data["video_queue"].put_nowait(job)
-        if awaiting_selection:
-            try:
-                application.create_task(_expire_video_menu(job, application))
-            except Exception:
-                logger.exception("Could not restore the selection timeout; selecting the default profile.")
-                if not job.selection.done():
-                    job.selection.set_result((profile_id, include_audio, display_name))
 
     application.create_task(video_queue_worker(application))
     if not admin_ids:
