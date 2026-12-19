@@ -20,9 +20,9 @@ class EncodingProfile:
 # The user-facing compression levels run in reverse: Level 5 is the strongest compression.
 PROFILE_1 = EncodingProfile(1, "Level 5", "240p · Maximum compression · Two-pass · x265", 426, 20, 560, True, video_codec="x265")
 PROFILE_2 = EncodingProfile(2, "Level 4", "360p · High compression · Single-pass · x265", 640, 20, 800, False, video_codec="x265")
-PROFILE_3 = EncodingProfile(3, "Level 3", "360p · High compression · Auto bitrate reduced by 30%", 640, 20, 840, False)
-PROFILE_4 = EncodingProfile(4, "Level 2", "480p · Auto bitrate reduced by 30% · Opus 20 kbps", 854, 20, 1260, False)
-PROFILE_5 = EncodingProfile(5, "Level 1", "540p · Auto bitrate reduced by 30% · x265 · Opus 20 kbps", 960, 20, 1820, False, video_codec="x265")
+PROFILE_3 = EncodingProfile(3, "Level 3", "360p · High compression · Auto bitrate reduced by 30%", 640, 20, 863, False)
+PROFILE_4 = EncodingProfile(4, "Level 2", "480p · Auto bitrate reduced by 30% · Opus 20 kbps", 854, 20, 1230, False)
+PROFILE_5 = EncodingProfile(5, "Level 1", "540p · Auto bitrate reduced by 30% · x265 · Opus 20 kbps", 960, 20, 1790, False, video_codec="x265")
 
 PROFILES = {p.profile_id: p for p in (PROFILE_1, PROFILE_2, PROFILE_3, PROFILE_4, PROFILE_5)}
 DEFAULT_PROFILE_ID = 2
