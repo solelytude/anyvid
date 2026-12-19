@@ -801,6 +801,39 @@ async def _safe_reply(message, text, reply_markup=None, parse_mode=None):
         return None
 
 
+async def _expire_video_menu(job, application):
+    """Choose the default after seven seconds, while leaving a final callback window."""
+    try:
+        await asyncio.sleep(7)
+        if job.selection.done():
+            return
+        store = application.bot_data["store"]
+        row = store.get_video_job(job.token)
+        if not row or row["state"] == "cancelled":
+            job.selection.set_result((
+                job.default_profile_id, job.default_include_audio,
+                job.default_display_name or _profile_display_name(job.default_profile_id)))
+            return
+
+        # Do not persist the default choice here. The queue worker performs a
+        # final synchronous DB check immediately before processing, allowing
+        # a callback already delivered to the bot to override this timeout.
+        job.selection.set_result((
+            job.default_profile_id, job.default_include_audio,
+            job.default_display_name or _profile_display_name(job.default_profile_id)))
+        if job.status_message:
+            try:
+                await job.status_message.edit_text(
+                    _status_text("waiting", job.file_size,
+                                 _has_multiple_jobs(application, job)),
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=_cancel_keyboard(job.token))
+            except TelegramError:
+                logger.warning("Could not update the expired compression menu.")
+    except asyncio.CancelledError:
+        raise
+
+
 async def _flush_video_intake(application, generation):
     await asyncio.sleep(1.0)
     lock = application.bot_data["video_intake_lock"]
@@ -882,9 +915,19 @@ async def _flush_video_intake(application, generation):
                     selected_profile_id=auto_profile_id,
                     include_audio=auto_include_audio if auto_profile_id is not None else True,
                     display_name=auto_display_name)
-                if auto_profile_id is not None:
-                    application.bot_data["video_queue"].put_nowait(job)
+                # Enqueue every job immediately so the single worker preserves
+                # arrival order and waits on this job's selection future.
+                application.bot_data["video_queue"].put_nowait(job)
                 queued = True
+                if auto_profile_id is None:
+                    try:
+                        application.create_task(_expire_video_menu(job, application))
+                    except Exception:
+                        logger.exception("Could not start the menu timeout; selecting the default profile.")
+                        if not job.selection.done():
+                            job.selection.set_result((
+                                default_profile, default_include_audio,
+                                default_display_name))
 
             except Exception:
                 logger.exception("Could not prepare a video queue entry.")
@@ -961,7 +1004,14 @@ async def video_queue_worker(application):
                 pending_videos.pop(job.token, None)
                 continue
             profile_id, include_audio, display_name = await job.selection
+
+            # The seven-second timeout chooses the default, but allow one
+            # short network/update-delivery grace period before committing to it.
             row = store.get_video_job(job.token)
+            if (row and row["state"] == "waiting_selection"
+                    and row["selected_profile_id"] is None):
+                await asyncio.sleep(1.0)
+                row = store.get_video_job(job.token)
             if not row or row["state"] == "cancelled":
                 if job.status_message:
                     try:
@@ -969,7 +1019,15 @@ async def video_queue_worker(application):
                     except TelegramError:
                         pass
                 store.delete_video_job(job.token)
+                pending_videos.pop(job.token, None)
                 continue
+
+            # A late callback is written to SQLite before its first network
+            # await. Prefer that choice if it arrived before processing starts.
+            if row["selected_profile_id"] is not None:
+                profile_id = row["selected_profile_id"]
+                include_audio = bool(row["include_audio"])
+                display_name = row["display_name"] or _profile_display_name(profile_id)
             profile = _resolve_profile(store, job.chat_id, profile_id)
             if profile is not None and display_name == "Gif LQ":
                 profile = replace(profile, use_two_pass=False)
@@ -1121,16 +1179,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await query.answer("Access denied.", show_alert=True)
         return
-    try:
-        await query.answer()
-    except TelegramError:
-        # The callback update may already have reached the bot even if the
-        # acknowledgement request fails during a temporary network outage.
-        logger.warning("Could not acknowledge a callback query; processing its action anyway.")
     parts = (query.data or "").split(":")
     if len(parts) < 2:
         return
     action = parts[0]
+    video_selection_action = action in {"enc", "use", "gif", "passthrough"}
+    if not video_selection_action:
+        try:
+            await query.answer()
+        except TelegramError:
+            logger.warning("Could not acknowledge a callback query; processing its action anyway.")
     chat_id = update.effective_chat.id
     store = context.application.bot_data["store"]
     if action == "nav":
@@ -1308,8 +1366,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     token = parts[1]
     job = pending_videos.get(token)
+    row = store.get_video_job(token) if job else None
     if (not job or job.chat_id != chat_id
-            or job.user_id != update.effective_user.id or job.selection.done()):
+            or job.user_id != update.effective_user.id
+            or not row or row["state"] != "waiting_selection"):
         await query.edit_message_text("This request has expired. Please send the video again.")
         return
     include_audio = action != "gif"
@@ -1344,9 +1404,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         display_name = _profile_display_name(profile_id)
     store.update_video_job(token, state="queued", selected_profile_id=profile_id,
                            include_audio=include_audio, display_name=display_name)
-    job.selection.set_result((profile_id, include_audio, display_name))
-    pending_videos.pop(token, None)
-    context.application.bot_data["video_queue"].put_nowait(job)
+    if not job.selection.done():
+        job.selection.set_result((profile_id, include_audio, display_name))
+    try:
+        await query.answer()
+    except TelegramError:
+        logger.warning("Could not acknowledge a video selection callback.")
     await query.edit_message_text(
         _status_text("waiting", job.file_size, _has_multiple_jobs(context.application, job)),
         parse_mode=ParseMode.HTML, reply_markup=_cancel_keyboard(token))
@@ -1569,8 +1632,14 @@ async def post_init(application: Application):
             default_include_audio=include_audio, default_display_name=display_name)
         if awaiting_selection:
             pending_videos[token] = job
-        else:
-            application.bot_data["video_queue"].put_nowait(job)
+        application.bot_data["video_queue"].put_nowait(job)
+        if awaiting_selection:
+            try:
+                application.create_task(_expire_video_menu(job, application))
+            except Exception:
+                logger.exception("Could not restore the selection timeout; selecting the default profile.")
+                if not job.selection.done():
+                    job.selection.set_result((profile_id, include_audio, display_name))
 
     application.create_task(video_queue_worker(application))
     if not admin_ids:
