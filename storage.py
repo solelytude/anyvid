@@ -237,7 +237,8 @@ class SettingsStore:
                       file_name, original_message_id, file_unique_id=None, media_group_id=None,
                       status_message_id=None, state="queued",
                       selected_profile_id=None, include_audio=True,
-                      display_name=None, menu_deadline=None):
+                      display_name=None, menu_deadline=None,
+                      caption=None, caption_entities=None):
         self._connection.execute("""
             INSERT INTO video_jobs (
                 token, chat_id, user_id, file_id, file_unique_id, file_size, file_name,
