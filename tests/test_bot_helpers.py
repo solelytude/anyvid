@@ -87,12 +87,12 @@ class CustomProfileResolutionTests(unittest.TestCase):
         self.assertEqual([PROFILES[i].max_dimension for i in range(1, 6)],
                          [426, 640, 640, 854, 960])
         self.assertEqual([PROFILES[i].target_kib_per_30_seconds for i in range(1, 6)],
-                         [560, 800, 840, 1260, 1820])
+                         [560, 800, 863, 1230, 1790])
         self.assertEqual([PROFILES[i].audio_bitrate_kbps for i in range(1, 6)],
                          [20, 20, 20, 20, 20])
         self.assertEqual(
             [_approx_video_bitrate_kbps(PROFILES[i]) for i in range(1, 6)],
-            [130, 190, 200, 300, 460],
+            [130, 190, 210, 310, 450],
         )
     def test_saved_custom_profile_resolves_to_x265_settings(self):
         with tempfile.TemporaryDirectory() as folder:
