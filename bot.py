@@ -666,7 +666,7 @@ def _remove_users_keyboard(store):
 async def _show_removable_users(query, store, notice=None):
     removable = [user_id for user_id in store.list_users()
                  if not store.is_admin(user_id)]
-    body = (notice + "\\n\\n" if notice else "")
+    body = (notice + "\n\n" if notice else "")
     body += ("Select a user ID to remove:" if removable
              else "No removable users.")
     await query.edit_message_text(
@@ -1301,7 +1301,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif target == "captions":
             caption_type = store.get_caption_type(chat_id)
             await query.edit_message_text(
-                "Captions Types\\nChoose the caption for encoded videos:",
+                "Captions Types\nChoose the caption for encoded videos:",
                 reply_markup=_caption_types_keyboard(caption_type))
         elif target == "help":
             await query.edit_message_text("Help", reply_markup=_help_keyboard())
@@ -1416,7 +1416,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         store.set_caption_type(chat_id, caption_type)
         await query.edit_message_text(
-            "Captions Types\\nChoose the caption for encoded videos:",
+            "Captions Types\nChoose the caption for encoded videos:",
             reply_markup=_caption_types_keyboard(caption_type))
         return
     if action == "users":
