@@ -20,6 +20,17 @@ def stop(signum=None, frame=None):
 def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    # Complete schema migrations before either process opens the shared database.
+    import bot
+    from storage import SettingsStore
+    admins = bot._parse_allowed_user_ids(os.getenv("BOT_ADMIN_IDS", ""))
+    if not admins:
+        first = next((int(x.strip()) for x in os.getenv("ALLOWED_USER_IDS", "").split(",")
+                      if x.strip().isdigit() and int(x.strip()) > 0), None)
+        admins = {first} if first else set()
+    store = SettingsStore(str(bot.DATABASE_PATH), initial_user_ids=bot.ALLOWED_USER_IDS,
+                          admin_user_ids=admins)
+    store.close()
     children.append(subprocess.Popen([sys.executable, "bot.py"]))
     if os.getenv("ANYVOICE_BOT_TOKEN", "").strip():
         children.append(subprocess.Popen([sys.executable, "anyvoice.py"]))
