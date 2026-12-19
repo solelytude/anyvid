@@ -239,7 +239,7 @@ def _custom_profile_summary(config):
     return (
         "Custom level saved.\n\n"
         f"Encoder: {config['codec']}\n"
-        f"Video bitrate: ~{{135: 150, 180: 200, 243: 270, 315: 350}.get(int(config['bitrate']), int(config['bitrate']))} kbps\n"
+        f"Video bitrate: ~{ {135: 150, 180: 200, 243: 270, 315: 350}.get(int(config['bitrate']), int(config['bitrate'])) } kbps\n"
         f"Resolution: {config['resolution']}p\n"
         f"Audio: Opus {config['audio']} kbps\n"
         f"Preset: {config['preset'].title()}\n"
@@ -881,7 +881,8 @@ async def _flush_video_intake(application, generation):
                     include_audio=auto_include_audio if auto_profile_id is not None else True,
                     display_name=auto_display_name,
                     menu_deadline=deadline)
-                application.bot_data["video_queue"].put_nowait(job)
+                if auto_profile_id is not None:
+                    application.bot_data["video_queue"].put_nowait(job)
                 queued = True
 
             except Exception:
@@ -1019,6 +1020,7 @@ async def _cancel_video_job(application, chat_id, user_id, token):
         queued_job.selection.set_result((
             queued_job.default_profile_id, True,
             _profile_display_name(queued_job.default_profile_id)))
+        store.delete_video_job(token)
 
     active = application.bot_data.get("active_job")
     task = application.bot_data.get("active_task")
@@ -1088,7 +1090,8 @@ async def cancel_remainings(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pending_videos.pop(token, None)
             if not job.selection.done():
                 job.selection.set_result((job.default_profile_id, True,
-                                          f"Compression Level: {6 - job.default_profile_id}"))
+                                          _profile_display_name(job.default_profile_id)))
+            context.application.bot_data["store"].delete_video_job(token)
     await update.effective_message.reply_text(f"❌ Cancelled {count} remaining queued video(s). Current processing, if any, will continue.")
 
 
@@ -1108,7 +1111,8 @@ async def cancel_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pending_videos.pop(token, None)
             if not job.selection.done():
                 job.selection.set_result((job.default_profile_id, True,
-                                          f"Compression Level: {6 - job.default_profile_id}"))
+                                          _profile_display_name(job.default_profile_id)))
+            context.application.bot_data["store"].delete_video_job(token)
     await update.effective_message.reply_text(f"❌ Cancelled {count} queued/active video job(s).")
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1277,9 +1281,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if profile_id not in PROFILES and profile_id not in {-1, -2, -3, 0}:
             await query.edit_message_text("This profile is not available.")
             return
-        if profile_id == CUSTOM_PROFILE_ID and not store.get_custom_profile(chat_id):
-            await query.edit_message_text("Save a custom profile first using /custum_level.")
-            return
         store.set_default_profile(chat_id, profile_id)
         profile_name = {-1: "Passthrough", -2: "Gif LQ", -3: "Gif MQ", 0: "0 Custom"}.get(profile_id)
         if profile_name is None:
@@ -1339,6 +1340,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     store.update_video_job(token, state="queued", selected_profile_id=profile_id,
                            include_audio=include_audio, display_name=display_name)
     pending_videos.pop(token, None)
+    context.application.bot_data["video_queue"].put_nowait(job)
     await query.edit_message_text(
         _status_text("waiting", job.file_size, _has_multiple_jobs(context.application, job)),
         parse_mode=ParseMode.HTML, reply_markup=_cancel_keyboard(token))
@@ -1561,7 +1563,8 @@ async def post_init(application: Application):
             default_include_audio=include_audio, default_display_name=display_name)
         if awaiting_selection:
             pending_videos[token] = job
-        application.bot_data["video_queue"].put_nowait(job)
+        else:
+            application.bot_data["video_queue"].put_nowait(job)
 
     application.create_task(video_queue_worker(application))
     if not admin_ids:
