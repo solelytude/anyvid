@@ -127,7 +127,7 @@ async def callback(update, context):
     if parts[0] == "default" and len(parts) == 2:
         store.set_level(chat, level)
         await q.answer()
-        await q.edit_message_text(f"Default encode level: {level} kbps", reply_markup=keyboard("default", level))
+        await q.edit_message_text(f"Default encode level: {level} kbps", reply_markup=None)
     elif parts[0] == "job" and len(parts) == 3:
         ok = store.select(parts[1], chat, update.effective_user.id, level)
         await q.answer("Selected." if ok else "This job has already started.")

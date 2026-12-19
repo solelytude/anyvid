@@ -1418,8 +1418,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         store.set_caption_type(chat_id, caption_type)
         await query.edit_message_text(
-            "Captions Types\nChoose the caption for encoded videos:",
-            reply_markup=_caption_types_keyboard(caption_type))
+            "Caption type saved.", reply_markup=None)
         return
     if action == "users":
         if not _is_admin(update):
