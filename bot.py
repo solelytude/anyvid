@@ -1,5 +1,6 @@
 """Telegram front end for the AnyVid video compressor."""
 import asyncio
+import html
 import json
 import logging
 import os
@@ -12,7 +13,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from telegram import (BotCommand, BotCommandScopeChat, InlineKeyboardButton,
                       InlineKeyboardMarkup, InputFile, MenuButtonCommands,
-                      ReplyParameters, Update)
+                      MessageEntity, ReplyParameters, Update)
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
@@ -320,7 +321,9 @@ def _caption(profile, source, output, display_name=None, used_two_pass=None,
         f"Audio: {_audio_description(source)} → {_audio_description(output)}",
         f"Size: {_mb(source.size_bytes)} → {_mb(output.size_bytes)}",
     ]
-    return "<pre>" + "\n".join(lines) + "</pre>"
+    return "\n".join(
+        f"<code>{html.escape(line, quote=False)}</code>" for line in lines
+    )
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
@@ -332,11 +335,28 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Use /options to view bot commands and /monthly for Railway resource usage.")
 
 
+def _caption_types_keyboard(current="specs"):
+    choices = [
+        ("specs", "Video's Specs"),
+        ("original", "Original Video's Caption"),
+        ("none", "No Caption"),
+    ]
+    rows = [
+        [InlineKeyboardButton(
+            ("✓ " if current == value else "") + label,
+            callback_data=f"captiontype:{value}")]
+        for value, label in choices
+    ]
+    rows.append([InlineKeyboardButton("⬅️ Back", callback_data="option:back")])
+    return InlineKeyboardMarkup(rows)
+
+
 def _options_keyboard(is_admin=False):
     rows = [
         [InlineKeyboardButton("Default Compression", callback_data="option:default")],
         [InlineKeyboardButton("Custom Level", callback_data="option:custom")],
         [InlineKeyboardButton("Levels Editor", callback_data="option:editor")],
+        [InlineKeyboardButton("Captions Types", callback_data="option:captions")],
         [InlineKeyboardButton("Help", callback_data="option:help")],
     ]
     if is_admin:
@@ -635,6 +655,25 @@ def _users_panel_keyboard():
         [InlineKeyboardButton("⬅️ Back", callback_data="option:back")],
     ])
 
+
+def _remove_users_keyboard(store):
+    rows = [
+        [InlineKeyboardButton(str(user_id), callback_data=f"users:remove:{user_id}")]
+        for user_id in store.list_users() if not store.is_admin(user_id)
+    ]
+    rows.append([InlineKeyboardButton("⬅️ Back", callback_data="users:panel")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _show_removable_users(query, store, notice=None):
+    removable = [user_id for user_id in store.list_users()
+                 if not store.is_admin(user_id)]
+    body = (notice + "\n\n" if notice else "")
+    body += ("Select a user ID to remove:" if removable
+             else "No removable users.")
+    await query.edit_message_text(
+        body, reply_markup=_remove_users_keyboard(store))
+
 async def manage_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_admin(update):
         await _deny_access(update)
@@ -768,10 +807,12 @@ def _group_intake_entries(entries):
 
 
 class StoredTelegramMessage:
-    def __init__(self, bot, chat_id, message_id):
+    def __init__(self, bot, chat_id, message_id, caption=None, caption_entities=None):
         self.bot = bot
         self.chat_id = int(chat_id)
         self.message_id = int(message_id)
+        self.caption = caption
+        self.caption_entities = list(caption_entities or [])
 
     async def reply_video(self, **kwargs):
         return await self.bot.send_video(chat_id=self.chat_id, **kwargs)
@@ -995,6 +1036,8 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "file_size": file_size, "file_name": file_name,
         "file_unique_id": file_unique_id,
         "message": message, "media_group_id": message.media_group_id,
+        "caption": message.caption,
+        "caption_entities": [entity.to_dict() for entity in (message.caption_entities or [])],
         "comment_profile_id": comment_profile_id,
     }
     lock = application.bot_data["video_intake_lock"]
@@ -1004,7 +1047,9 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         file_unique_id=file_unique_id,
         original_message_id=message.message_id,
         media_group_id=message.media_group_id, state="intake",
-        selected_profile_id=comment_profile_id)
+        selected_profile_id=comment_profile_id,
+        caption=message.caption,
+        caption_entities=entry["caption_entities"])
     async with lock:
         application.bot_data["video_intake"].append(entry)
         application.bot_data["video_intake_generation"] += 1
@@ -1255,6 +1300,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await custom_level_placeholder(update, context, query=query)
         elif target == "editor":
             await _show_levels_editor(query, context)
+        elif target == "captions":
+            caption_type = store.get_caption_type(chat_id)
+            await query.edit_message_text(
+                "Captions Types\nChoose the caption for encoded videos:",
+                reply_markup=_caption_types_keyboard(caption_type))
         elif target == "help":
             await query.edit_message_text("Help", reply_markup=_help_keyboard())
         elif target == "cancel":
@@ -1362,6 +1412,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(_custom_profile_summary(config))
         context.user_data.pop("custom_level_editor", None)
         return
+    if action == "captiontype":
+        caption_type = parts[1] if len(parts) > 1 else ""
+        if caption_type not in {"specs", "original", "none"}:
+            return
+        store.set_caption_type(chat_id, caption_type)
+        await query.edit_message_text(
+            "Captions Types\nChoose the caption for encoded videos:",
+            reply_markup=_caption_types_keyboard(caption_type))
+        return
     if action == "users":
         if not _is_admin(update):
             await query.edit_message_text("Administrator only.")
@@ -1374,14 +1433,25 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "User management", reply_markup=_users_panel_keyboard())
         elif operation == "list":
             await _show_user_list(query, store)
-        elif operation in {"add", "remove"}:
-            context.user_data["user_admin_action"] = operation
+        elif operation == "add":
+            context.user_data["user_admin_action"] = "add"
             context.user_data["user_admin_message_id"] = query.message.message_id
-            label = "add" if operation == "add" else "remove"
             await query.edit_message_text(
-                f"Send the Telegram numeric user ID to {label}.",
+                "Send user ID  |  Help: @userinfobot",
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("⬅️ Back", callback_data="users:panel")]]))
+        elif operation == "remove":
+            if len(parts) == 3 and parts[2].isdigit():
+                user_id = int(parts[2])
+                if store.is_admin(user_id):
+                    notice = "Administrators cannot be removed."
+                else:
+                    removed = store.remove_user(user_id)
+                    notice = (f"User {user_id} removed." if removed
+                              else f"User {user_id} was not in the authorized list.")
+                await _show_removable_users(query, store, notice)
+            else:
+                await _show_removable_users(query, store)
         return
     if action == "default":
         try:
@@ -1578,16 +1648,29 @@ async def process_video(pending, profile, status_message,
                             reply_markup=_cancel_keyboard(job_token) if job_token else None)
                     except TelegramError:
                         logger.warning("Could not update upload status.")
-                caption = _caption(
-                    profile, source_info, output_info, display_name,
-                    used_two_pass=bitrate_plan.used_two_pass,
-                    passthrough_reason=automatic_passthrough_reason)
+                caption_type = context.bot_data["store"].get_caption_type(pending[0])
+                caption_kwargs = {}
+                if caption_type == "specs":
+                    caption_kwargs = {
+                        "caption": _caption(
+                            profile, source_info, output_info, display_name,
+                            used_two_pass=bitrate_plan.used_two_pass,
+                            passthrough_reason=automatic_passthrough_reason),
+                        "parse_mode": ParseMode.HTML,
+                    }
+                elif caption_type == "original":
+                    original_caption = getattr(original_message, "caption", None)
+                    if original_caption:
+                        caption_kwargs = {"caption": original_caption}
+                        original_entities = getattr(original_message, "caption_entities", None)
+                        if original_entities:
+                            caption_kwargs["caption_entities"] = original_entities
                 filename = _output_filename(file_name)
                 try:
                     with output_path.open("rb") as output_file:
                         await original_message.reply_video(
                             video=InputFile(output_file, filename=filename),
-                            caption=caption, parse_mode=ParseMode.HTML,
+                            **caption_kwargs,
                             reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             supports_streaming=True, read_timeout=300,
                             write_timeout=300, connect_timeout=60)
@@ -1597,7 +1680,7 @@ async def process_video(pending, profile, status_message,
                     with output_path.open("rb") as output_file:
                         await original_message.reply_document(
                             document=InputFile(output_file, filename=filename),
-                            caption=caption, parse_mode=ParseMode.HTML,
+                            **caption_kwargs,
                             reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             read_timeout=300, write_timeout=300, connect_timeout=60)
             if status_message:
@@ -1675,8 +1758,17 @@ async def post_init(application: Application):
         selection = asyncio.get_running_loop().create_future()
         if not awaiting_selection:
             selection.set_result((profile_id, include_audio, display_name))
+        try:
+            stored_entities = json.loads(row.get("caption_entities") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            stored_entities = []
+        original_entities = [
+            MessageEntity.de_json(entity, application.bot)
+            for entity in stored_entities if isinstance(entity, dict)
+        ]
         original = StoredTelegramMessage(
-            application.bot, row["chat_id"], row["original_message_id"])
+            application.bot, row["chat_id"], row["original_message_id"],
+            caption=row.get("caption"), caption_entities=original_entities)
         status = (StoredStatusMessage(application.bot, row["chat_id"], row["status_message_id"])
                   if row["status_message_id"] else None)
         if status:

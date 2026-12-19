@@ -73,6 +73,18 @@ class SettingsStore:
         }
         if "file_unique_id" not in video_job_columns:
             self._connection.execute("ALTER TABLE video_jobs ADD COLUMN file_unique_id TEXT")
+        if "caption" not in video_job_columns:
+            self._connection.execute("ALTER TABLE video_jobs ADD COLUMN caption TEXT")
+        if "caption_entities" not in video_job_columns:
+            self._connection.execute("ALTER TABLE video_jobs ADD COLUMN caption_entities TEXT")
+
+        chat_settings_columns = {
+            row[1] for row in self._connection.execute("PRAGMA table_info(chat_settings)")
+        }
+        if "caption_type" not in chat_settings_columns:
+            self._connection.execute(
+                "ALTER TABLE chat_settings ADD COLUMN caption_type TEXT NOT NULL DEFAULT 'specs'"
+            )
 
         self._connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_video_jobs_state_order ON video_jobs(state, queue_order)"
@@ -110,6 +122,25 @@ class SettingsStore:
             (chat_id,),
         ).fetchone()
         return int(row[0]) if row else 2
+
+    def get_caption_type(self, chat_id: int) -> str:
+        row = self._connection.execute(
+            "SELECT caption_type FROM chat_settings WHERE chat_id = ?",
+            (int(chat_id),),
+        ).fetchone()
+        value = str(row[0]) if row else "specs"
+        return value if value in {"specs", "original", "none"} else "specs"
+
+    def set_caption_type(self, chat_id: int, caption_type: str) -> None:
+        if caption_type not in {"specs", "original", "none"}:
+            raise ValueError("Unsupported caption type.")
+        self._connection.execute("""
+            INSERT INTO chat_settings (chat_id, caption_type)
+            VALUES (?, ?)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                caption_type = excluded.caption_type
+        """, (int(chat_id), caption_type))
+        self._connection.commit()
 
     def set_default_profile(self, chat_id: int, profile_id: int) -> None:
         self._connection.execute("""
@@ -206,14 +237,18 @@ class SettingsStore:
                       file_name, original_message_id, file_unique_id=None, media_group_id=None,
                       status_message_id=None, state="queued",
                       selected_profile_id=None, include_audio=True,
-                      display_name=None, menu_deadline=None):
+                      display_name=None, menu_deadline=None,
+                      caption=None, caption_entities=None):
         self._connection.execute("""
             INSERT INTO video_jobs (
                 token, chat_id, user_id, file_id, file_unique_id, file_size, file_name,
-                original_message_id, media_group_id, status_message_id, state,
-                selected_profile_id, include_audio, display_name, menu_deadline
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                caption, caption_entities, original_message_id, media_group_id,
+                status_message_id, state, selected_profile_id, include_audio, display_name,
+                menu_deadline
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (token, int(chat_id), int(user_id), file_id, file_unique_id, file_size, file_name,
+              caption, (json.dumps(caption_entities, separators=(",", ":"))
+                        if caption_entities is not None else None),
               int(original_message_id), str(media_group_id) if media_group_id else None,
               status_message_id, state, selected_profile_id, int(bool(include_audio)),
               display_name, menu_deadline))

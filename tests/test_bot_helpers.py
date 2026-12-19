@@ -1,7 +1,8 @@
 import unittest
 
-from bot import (CUSTOM_LEVEL_ROWS, LEVEL_EDITOR_ROWS, _caption, _custom_editor_keyboard,
-                 _custom_row_text, _level_editor_keyboard, _options_keyboard, _help_keyboard,
+from bot import (CUSTOM_LEVEL_ROWS, LEVEL_EDITOR_ROWS, _caption, _caption_types_keyboard,
+                 _custom_editor_keyboard, _custom_row_text, _level_editor_keyboard,
+                 _options_keyboard, _help_keyboard, _remove_users_keyboard,
                  _profile_display_name, _resolve_profile, _status_text, profile_keyboard,
                  _encoding_levels_text, _approx_video_bitrate_kbps,
                  parse_level_comment, video_keyboard)
@@ -64,6 +65,7 @@ class ForwardCommentLevelTests(unittest.TestCase):
         option_labels = [button.text for row in _options_keyboard().inline_keyboard for button in row]
         help_labels = [button.text for row in _help_keyboard().inline_keyboard for button in row]
         self.assertIn("Levels Editor", option_labels)
+        self.assertIn("Captions Types", option_labels)
         self.assertNotIn("Levels Editor (Beta)", option_labels)
         self.assertNotIn("Levels Editor (Beta)", help_labels)
         self.assertEqual(option_labels[-1], "❌ Cancel")
@@ -208,16 +210,48 @@ class CustomProfileResolutionTests(unittest.TestCase):
         self.assertIn("Video:", caption)
         self.assertNotIn("Video bitrate:", caption)
         self.assertNotIn("kbps", caption)
-        self.assertTrue(caption.startswith("<pre>Passthrough  |  h264"))
+        self.assertTrue(caption.startswith("<code>Passthrough  |  h264"))
+        self.assertTrue(caption.endswith("</code>"))
+        self.assertNotIn("<pre>", caption)
+        self.assertEqual(caption.count("<code>"), 5)
         self.assertIn("Audio:", caption)
         self.assertIn("Size:", caption)
+
+    def test_remove_users_keyboard_has_one_button_per_non_admin_user(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = SettingsStore(
+                f"{folder}/settings.sqlite3",
+                initial_user_ids={100, 200, 300},
+                admin_user_ids={100},
+            )
+            keyboard = _remove_users_keyboard(store)
+            self.assertEqual(
+                [[button.text for button in row] for row in keyboard.inline_keyboard],
+                [["200"], ["300"], ["⬅️ Back"]],
+            )
+            self.assertEqual(
+                [button.callback_data for row in keyboard.inline_keyboard for button in row],
+                ["users:remove:200", "users:remove:300", "users:panel"],
+            )
+            store.close()
+
+    def test_caption_types_menu_has_three_choices_and_back(self):
+        keyboard = _caption_types_keyboard("original")
+        labels = [button.text for row in keyboard.inline_keyboard for button in row]
+        self.assertEqual(labels, [
+            "Video's Specs", "✓ Original Video's Caption", "No Caption", "⬅️ Back"
+        ])
+        callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        self.assertEqual(callbacks, [
+            "captiontype:specs", "captiontype:original", "captiontype:none", "option:back"
+        ])
 
     def test_two_pass_fallback_caption_uses_forced_single_pass_label(self):
         profile = EncodingProfile(1, "Level 5", "test", 426, 20, 560, True)
         source = VideoInfo(3.0, 1280, 720, True, 100000, "h264", 500000, "aac", 64000)
         output = VideoInfo(3.0, 426, 240, True, 50000, "h264", 100000, "opus", 20000)
         caption = _caption(profile, source, output, "Compression Level: 5", used_two_pass=False)
-        self.assertTrue(caption.startswith("<pre>Compression Level: 5  |  x2645  |  1-pass (Forced)"))
+        self.assertTrue(caption.startswith("<code>Compression Level: 5  |  x2645  |  1-pass (Forced)"))
         self.assertIn("Video:", caption)
         self.assertNotIn("kbps", caption)
 

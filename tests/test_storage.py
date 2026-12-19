@@ -20,8 +20,21 @@ class UserAccessStoreTests(unittest.TestCase):
         self.temp.cleanup()
 
 
-    def test_new_chat_defaults_to_level_four_profile(self):
+    def test_new_chat_defaults_to_level_four_profile_and_specs_caption(self):
         self.assertEqual(self.store.get_default_profile(999), 2)
+        self.assertEqual(self.store.get_caption_type(999), "specs")
+
+    def test_caption_type_persists_per_chat(self):
+        self.store.set_caption_type(10, "original")
+        self.assertEqual(self.store.get_caption_type(10), "original")
+        self.assertEqual(self.store.get_caption_type(11), "specs")
+        self.store.close()
+        self.store = SettingsStore(self.database, admin_user_ids={1159022476})
+        self.assertEqual(self.store.get_caption_type(10), "original")
+
+    def test_invalid_caption_type_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.store.set_caption_type(10, "invalid")
 
     def test_initial_allowlist_is_imported(self):
         self.assertEqual(self.store.list_users(), [200, 300, 1159022476])
@@ -82,7 +95,9 @@ class UserAccessStoreTests(unittest.TestCase):
             token="job-1", chat_id=10, user_id=1159022476, file_id="telegram-file",
             file_size=1024, file_name="clip.mp4", file_unique_id="unique-clip",
             original_message_id=55, status_message_id=56, state="queued", selected_profile_id=2,
-            include_audio=True, display_name="Compression Level: 4")
+            include_audio=True, display_name="Compression Level: 4",
+            caption="Original caption",
+            caption_entities=[{"type": "bold", "offset": 0, "length": 8}])
         self.store.close()
         self.store = SettingsStore(self.database, admin_user_ids={1159022476})
         rows = self.store.list_video_jobs(("queued",))
@@ -91,6 +106,9 @@ class UserAccessStoreTests(unittest.TestCase):
         self.assertEqual(rows[0]["original_message_id"], 55)
         self.assertEqual(rows[0]["file_unique_id"], "unique-clip")
         self.assertEqual(rows[0]["selected_profile_id"], 2)
+        self.assertEqual(rows[0]["caption"], "Original caption")
+        self.assertEqual(rows[0]["caption_entities"],
+                         '[{"type":"bold","offset":0,"length":8}]')
 
     def test_cancel_remaining_jobs_does_not_cancel_processing_job(self):
         for token, state in (("active", "processing"), ("queued", "queued"),
