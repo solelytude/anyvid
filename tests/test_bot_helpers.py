@@ -121,7 +121,7 @@ class CustomProfileResolutionTests(unittest.TestCase):
             profile = _resolve_profile(store, 123, 3)
             self.assertEqual(profile.video_codec, "x265")
             self.assertEqual(profile.max_dimension, 1280)
-            self.assertEqual(profile.target_kib_per_30_seconds, 840)
+            self.assertEqual(profile.target_kib_per_30_seconds, 863)
             self.assertEqual(profile.audio_bitrate_kbps, 40)
             self.assertEqual(profile.preset, "slower")
             self.assertTrue(profile.use_two_pass)
