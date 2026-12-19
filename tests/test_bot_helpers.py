@@ -2,7 +2,7 @@ import unittest
 
 from bot import (CUSTOM_LEVEL_ROWS, LEVEL_EDITOR_ROWS, _caption, _caption_types_keyboard,
                  _custom_editor_keyboard, _custom_row_text, _level_editor_keyboard,
-                 _options_keyboard, _help_keyboard,
+                 _options_keyboard, _help_keyboard, _remove_users_keyboard,
                  _profile_display_name, _resolve_profile, _status_text, profile_keyboard,
                  _encoding_levels_text, _approx_video_bitrate_kbps,
                  parse_level_comment, video_keyboard)
@@ -215,6 +215,24 @@ class CustomProfileResolutionTests(unittest.TestCase):
         self.assertNotIn("<pre>", caption)
         self.assertIn("Audio:", caption)
         self.assertIn("Size:", caption)
+
+    def test_remove_users_keyboard_has_one_button_per_non_admin_user(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = SettingsStore(
+                f"{folder}/settings.sqlite3",
+                initial_user_ids={100, 200, 300},
+                admin_user_ids={100},
+            )
+            keyboard = _remove_users_keyboard(store)
+            self.assertEqual(
+                [[button.text for button in row] for row in keyboard.inline_keyboard],
+                [["200"], ["300"], ["⬅️ Back"]],
+            )
+            self.assertEqual(
+                [button.callback_data for row in keyboard.inline_keyboard for button in row],
+                ["users:remove:200", "users:remove:300", "users:panel"],
+            )
+            store.close()
 
     def test_caption_types_menu_has_three_choices_and_back(self):
         keyboard = _caption_types_keyboard("original")
