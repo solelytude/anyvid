@@ -86,7 +86,7 @@ def media(message):
 
 async def authorized(update, context):
     user = update.effective_user
-    if user and context.bot_data["store"].shared.is_allowed(user.id):
+    if user and context.bot_data["voice_store"].shared.is_allowed(user.id):
         return True
     if update.callback_query:
         await update.callback_query.answer("Access denied.", show_alert=True)
@@ -103,7 +103,7 @@ async def start(update, context):
 async def options(update, context):
     if not await authorized(update, context):
         return
-    level = context.bot_data["store"].level(update.effective_chat.id)
+    level = context.bot_data["voice_store"].level(update.effective_chat.id)
     await update.effective_message.reply_text(f"Default encode level: {level} kbps", reply_markup=keyboard("default", level))
 
 
@@ -116,7 +116,7 @@ async def callback(update, context):
         await q.answer()
         return
     level = int(parts[-1])
-    store = context.bot_data["store"]
+    store = context.bot_data["voice_store"]
     chat = update.effective_chat.id
     if parts[0] == "default" and len(parts) == 2:
         store.set_level(chat, level)
@@ -141,7 +141,7 @@ async def receive(update, context):
         return
     key = uuid.uuid4().hex[:16]
     status = await msg.reply_text("Choose the audio bitrate:", reply_markup=keyboard(f"job:{key}"))
-    store = context.bot_data["store"]
+    store = context.bot_data["voice_store"]
     store.add(dict(id=key, chat_id=update.effective_chat.id, user_id=update.effective_user.id,
                    file_id=obj.file_id, unique_id=obj.file_unique_id,
                    filename=getattr(obj, "file_name", None), size=obj.file_size,
@@ -201,7 +201,7 @@ async def process(app, store, row):
 
 
 async def worker(app):
-    store = app.bot_data["store"]
+    store = app.bot_data["voice_store"]
     while True:
         app.bot_data["wake"].clear()
         rows = store.jobs()
@@ -224,7 +224,8 @@ async def worker(app):
 
 async def init(app):
     store = VoiceStore(shared.DATABASE_PATH)
-    app.bot_data["store"] = store
+    app.bot_data["voice_store"] = store
+    app.bot_data["store"] = store.shared
     app.bot_data["wake"] = asyncio.Event()
     await app.bot.set_my_commands([BotCommand("start", "Start AnyVoice"),
                                    BotCommand("options", "Default encode level"),
