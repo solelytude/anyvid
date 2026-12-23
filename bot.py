@@ -1010,11 +1010,41 @@ async def _flush_video_intake(application, generation):
                     application.bot_data["video_queue"].put_nowait(fallback_job)
 
 
-async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def again_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_authorized(update):
         await _deny_access(update)
         return
     message = update.effective_message
+    chat_id, user_id = update.effective_chat.id, update.effective_user.id
+    store = context.bot_data["store"]
+    reply = message.reply_to_message
+    if reply:
+        source_id = store.retry_source(chat_id, reply.message_id, user_id)
+        if source_id is None:
+            parent = getattr(reply, "reply_to_message", None)
+            if parent and extract_video(parent):
+                source_id = parent.message_id
+            elif extract_video(reply):
+                source_id = reply.message_id
+    else:
+        source_id = store.latest_retry_source(chat_id, user_id)
+    if source_id is None:
+        await message.reply_text("Original file not found. Please send it again.")
+        return
+    try:
+        original = await context.bot.forward_message(
+            chat_id=chat_id, from_chat_id=chat_id, message_id=source_id)
+    except TelegramError:
+        await message.reply_text("Could not forward the original file. Please send it again.")
+        return
+    await receive_video(update, context, original=original)
+
+
+async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE, original=None):
+    if not _is_authorized(update):
+        await _deny_access(update)
+        return
+    message = original or update.effective_message
     video_data = extract_video(message)
     if not video_data:
         return
@@ -1041,6 +1071,7 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "comment_profile_id": comment_profile_id,
     }
     lock = application.bot_data["video_intake_lock"]
+    application.bot_data["store"].remember_original_source(entry["chat_id"], message.message_id, entry["user_id"])
     application.bot_data["store"].add_video_job(
         token=token, chat_id=entry["chat_id"], user_id=entry["user_id"],
         file_id=file_id, file_size=file_size, file_name=file_name,
@@ -1068,7 +1099,7 @@ async def video_queue_worker(application):
             if not row or row["state"] == "cancelled":
                 if job.status_message:
                     try:
-                        await job.status_message.edit_text("❌ Cancelled", reply_markup=None)
+                        await job.status_message.edit_text("❌ Cancelled\n/again", reply_markup=None)
                     except TelegramError:
                         pass
                 store.delete_video_job(job.token)
@@ -1172,14 +1203,14 @@ async def _cancel_video_job(application, chat_id, user_id, token):
     if status_id:
         try:
             await application.bot.edit_message_text(
-                chat_id=chat_id, message_id=status_id, text="❌ Cancelled",
+                chat_id=chat_id, message_id=status_id, text="❌ Cancelled\n/again",
                 reply_markup=None)
             return True
         except TelegramError:
             pass
     try:
         await application.bot.send_message(
-            chat_id=chat_id, text="❌ Cancelled",
+            chat_id=chat_id, text="❌ Cancelled\n/again",
             reply_parameters=ReplyParameters(message_id=target["original_message_id"]))
     except TelegramError:
         logger.exception("Could not post cancellation confirmation for job %s.", token)
@@ -1664,10 +1695,14 @@ async def process_video(pending, profile, status_message,
                         original_entities = getattr(original_message, "caption_entities", None)
                         if original_entities:
                             caption_kwargs["caption_entities"] = original_entities
+                if caption_kwargs.get("parse_mode") == ParseMode.HTML:
+                    caption_kwargs["caption"] += "\n/again"
+                else:
+                    caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + "\n/again").strip()
                 filename = _output_filename(file_name)
                 try:
                     with output_path.open("rb") as output_file:
-                        await original_message.reply_video(
+                        sent = await original_message.reply_video(
                             video=InputFile(output_file, filename=filename),
                             **caption_kwargs,
                             reply_parameters=ReplyParameters(message_id=original_message.message_id),
@@ -1677,11 +1712,13 @@ async def process_video(pending, profile, status_message,
                     logger.warning("sendVideo failed; retrying as document (%s)",
                                    type(send_error).__name__)
                     with output_path.open("rb") as output_file:
-                        await original_message.reply_document(
+                        sent = await original_message.reply_document(
                             document=InputFile(output_file, filename=filename),
                             **caption_kwargs,
                             reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             read_timeout=300, write_timeout=300, connect_timeout=60)
+                context.bot_data["store"].remember_retry_source(
+                    original_message.chat_id, sent.message_id, original_message.message_id, pending[1])
             if status_message:
                 try:
                     await status_message.delete()
@@ -1699,7 +1736,7 @@ async def process_video(pending, profile, status_message,
         except asyncio.CancelledError:
             if status_message:
                 try:
-                    await status_message.edit_text("❌ Cancelled", reply_markup=None)
+                    await status_message.edit_text("❌ Cancelled\n/again", reply_markup=None)
                 except TelegramError:
                     pass
             raise
@@ -1809,6 +1846,7 @@ async def post_init(application: Application):
     public_commands = [
         BotCommand("start", "Start AnyVid"),
         BotCommand("options", "AnyVid options"),
+        BotCommand("again", "Process the last video again"),
         BotCommand("monthly", "Monthly Usage"),
     ]
     await application.bot.set_my_commands(public_commands)
@@ -1845,6 +1883,7 @@ def main():
         .get_updates_pool_timeout(15)
         .build()
     )
+    application.add_handler(CommandHandler("again", again_command))
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("options", options_menu))
     application.add_handler(CommandHandler("help", help_menu))
