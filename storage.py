@@ -11,6 +11,13 @@ class SettingsStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._connection = sqlite3.connect(str(path), check_same_thread=False)
         self._connection.execute("""
+            CREATE TABLE IF NOT EXISTS retry_sources (
+                chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+                source_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+                PRIMARY KEY (chat_id, message_id)
+            )
+        """)
+        self._connection.execute("""
             CREATE TABLE IF NOT EXISTS chat_settings (
                 chat_id INTEGER PRIMARY KEY,
                 default_profile_id INTEGER NOT NULL DEFAULT 2
@@ -320,6 +327,32 @@ class SettingsStore:
     def delete_video_job(self, token):
         self._connection.execute("DELETE FROM video_jobs WHERE token = ?", (token,))
         self._connection.commit()
+
+    def remember_retry_source(self, chat_id, message_id, source_id, user_id):
+        self._connection.execute(
+            "INSERT OR REPLACE INTO retry_sources VALUES (?, ?, ?, ?)",
+            (int(chat_id), int(message_id), int(source_id), int(user_id)))
+        self._connection.commit()
+
+    def retry_source(self, chat_id, message_id, user_id):
+        row = self._connection.execute(
+            "SELECT source_id FROM retry_sources WHERE chat_id=? AND message_id=? AND user_id=?",
+            (int(chat_id), int(message_id), int(user_id))).fetchone()
+        return row[0] if row else None
+
+    def remember_original_source(self, chat_id, source_id, user_id):
+        self.remember_retry_source(chat_id, source_id, source_id, user_id)
+
+    def latest_retry_source(self, chat_id, user_id):
+        row = self._connection.execute(
+            "SELECT source_id FROM retry_sources WHERE chat_id=? AND user_id=? "
+            "AND message_id=source_id ORDER BY rowid DESC LIMIT 1",
+            (int(chat_id), int(user_id))).fetchone()
+        if row is None:
+            row = self._connection.execute(
+                "SELECT source_id FROM retry_sources WHERE chat_id=? AND user_id=? "
+                "ORDER BY rowid DESC LIMIT 1", (int(chat_id), int(user_id))).fetchone()
+        return row[0] if row else None
 
     def close(self) -> None:
         self._connection.close()
