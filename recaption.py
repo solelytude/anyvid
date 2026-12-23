@@ -46,9 +46,10 @@ async def recaption_command(update, context):
         file_id TEXT NOT NULL, kind TEXT NOT NULL, caption TEXT, entities TEXT,
         PRIMARY KEY(chat_id, message_id, user_id))""")
     source_id = None
-    if context.args:
+    args = getattr(context, "args", []) or []
+    if args:
         from delete_files import resolve_action_source
-        source_id = resolve_action_source(store, chat_id, context.args[0], user_id)
+        source_id = resolve_action_source(store, chat_id, args[0], user_id)
         row = db.execute(
             "SELECT r.file_id,r.kind,r.caption,r.entities FROM recaption_outputs r "
             "JOIN retry_sources s ON s.chat_id=r.chat_id AND s.message_id=r.message_id "
