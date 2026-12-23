@@ -25,7 +25,7 @@ from file_cache import CACHE_DIR, CACHE_TTL_SECONDS, cleanup_expired_cache, get_
 from profiles import CUSTOM_PROFILE_ID, DEFAULT_PROFILE_ID, EncodingProfile, PROFILES
 from storage import SettingsStore
 from recaption import recaption_command, remember_output
-from delete_files import (TrackingBot, init_deletions, observe, bind_output, delete_command, delete_keyboard, delete_files_callback)
+from delete_files import (TrackingBot, init_deletions, observe, bind_output, delete_command, delete_keyboard, delete_files_callback, resolve_retry_source)
 
 load_dotenv()
 logging.basicConfig(format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -1025,16 +1025,13 @@ async def again_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
     store = context.bot_data["store"]
     reply = message.reply_to_message
-    if reply:
-        source_id = store.retry_source(chat_id, reply.message_id, user_id)
-        if source_id is None:
-            parent = getattr(reply, "reply_to_message", None)
-            if parent and extract_video(parent):
-                source_id = parent.message_id
-            elif extract_video(reply):
-                source_id = reply.message_id
-    else:
-        source_id = store.latest_retry_source(chat_id, user_id)
+    source_id = resolve_retry_source(store, chat_id, reply, user_id)
+    if source_id is None and reply:
+        parent = getattr(reply, "reply_to_message", None)
+        if parent and extract_video(parent):
+            source_id = parent.message_id
+        elif extract_video(reply):
+            source_id = reply.message_id
     if source_id is None:
         await message.reply_text("Original file not found. Please send it again.")
         return

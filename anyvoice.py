@@ -17,7 +17,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
 import bot as shared
 from storage import SettingsStore
 from recaption import recaption_command, remember_output
-from delete_files import (TrackingBot, init_deletions, observe, bind_output, delete_command, delete_keyboard, delete_files_callback)
+from delete_files import (TrackingBot, init_deletions, observe, bind_output, delete_command, delete_keyboard, delete_files_callback, resolve_retry_source)
 
 log = logging.getLogger("anyvoice")
 LEVELS = (15, 25, 40, 60)
@@ -157,7 +157,7 @@ async def callback(update, context):
         rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
         rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
         rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
-        await q.edit_message_text("Send an audio or video file to encode it as Opus. Reply to an encoded file with /recaption or /delete.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="voicedelete:back")]]))
+        await q.edit_message_text("Send an audio or video file to encode it as Opus. Reply to an encoded file with /again, /recaption or /delete.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="voicedelete:back")]]))
         return
     if parts[0] == "deletefiles":
         await q.answer()
@@ -215,10 +215,10 @@ async def callback(update, context):
             await q.edit_message_text(f"⌛️ Waiting in queue... {level} kbps")
 
 
-async def receive(update, context):
+async def receive(update, context, original=None):
     if not await authorized(update, context):
         return
-    msg = update.effective_message
+    msg = original or update.effective_message
     obj = media(msg)
     if not obj:
         return
@@ -228,6 +228,8 @@ async def receive(update, context):
     key = uuid.uuid4().hex[:16]
     status = await msg.reply_text("Choose the audio bitrate:", reply_markup=keyboard(f"job:{key}"))
     store = context.bot_data["voice_store"]
+    store.shared.remember_original_source(update.effective_chat.id, msg.message_id,
+                                          update.effective_user.id)
     store.add(dict(id=key, chat_id=update.effective_chat.id, user_id=update.effective_user.id,
                    file_id=obj.file_id, unique_id=obj.file_unique_id,
                    filename=getattr(obj, "file_name", None), size=obj.file_size,
@@ -235,6 +237,27 @@ async def receive(update, context):
                    entities=json.dumps([e.to_dict() for e in (msg.caption_entities or [])])))
     context.bot_data["wake"].set()
 
+
+async def again_command(update, context):
+    if not await authorized(update, context):
+        return
+    message = update.effective_message
+    chat_id, user_id = update.effective_chat.id, update.effective_user.id
+    store = context.bot_data["voice_store"].shared
+    reply = message.reply_to_message
+    source_id = resolve_retry_source(store, chat_id, reply, user_id)
+    if source_id is None and reply and media(reply):
+        source_id = reply.message_id
+    if source_id is None:
+        await message.reply_text("Original file not found. Reply to its message or send it again.")
+        return
+    try:
+        original = await context.bot.forward_message(
+            chat_id=chat_id, from_chat_id=chat_id, message_id=source_id)
+    except TelegramError:
+        await message.reply_text("Could not forward the original file. Please send it again.")
+        return
+    await receive(update, context, original=original)
 
 async def edit(app, row, text):
     try:
@@ -324,6 +347,9 @@ async def init(app):
     app.bot_data["wake"] = asyncio.Event()
     await app.bot.set_my_commands([BotCommand("start", "Start AnyVoice"),
                                    BotCommand("options", "Default encode level"),
+                                   BotCommand("again", "Encode the replied-to file again"),
+                                   BotCommand("recaption", "Change output caption"),
+                                   BotCommand("delete", "Delete the replied-to output"),
                                    BotCommand("monthly", "Monthly Usage")])
     app.create_task(worker(app))
 
@@ -335,6 +361,7 @@ def main():
                 get_updates_request=HTTPXRequest(read_timeout=40, write_timeout=30,
                                                  connect_timeout=15, pool_timeout=15))).post_init(init).build())
     app.add_handler(CommandHandler("captions_types", captions_types))
+    app.add_handler(CommandHandler("again", again_command))
     app.add_handler(CommandHandler("recaption", recaption_command))
     app.add_handler(CommandHandler("delete", delete_command))
     app.add_handler(MessageHandler(filters.ALL, observe), group=-1)
