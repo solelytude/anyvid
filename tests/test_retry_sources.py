@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from types import SimpleNamespace
+from delete_files import init_deletions, record, resolve_retry_source
 from storage import SettingsStore
 
 
