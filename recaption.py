@@ -71,4 +71,12 @@ async def recaption_command(update, context):
     except TelegramError:
         await message.reply_text("Could not resend the encoded file. Please encode it again.")
         return
-    remember_output(context.bot_data["store"], sent, user_id, caption, json.loads(entities or "[]"))
+    from delete_files import bind_output
+    store = context.bot_data["store"]
+    source = store.retry_source(chat_id, reply.message_id, user_id) if reply else None
+    if source is None:
+        row = store._connection.execute("SELECT source_id FROM retry_sources WHERE chat_id=? AND user_id=? AND message_id!=source_id ORDER BY rowid DESC LIMIT 1", (chat_id, user_id)).fetchone()
+        source = row[0] if row else None
+    if source is not None:
+        bind_output(store, chat_id, sent.message_id, source, user_id)
+    remember_output(store, sent, user_id, caption, json.loads(entities or "[]"))
