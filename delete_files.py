@@ -15,6 +15,10 @@ def init_deletions(store):
     db.execute("""CREATE TABLE IF NOT EXISTS deletion_messages (
         chat INTEGER, message INTEGER, owner INTEGER, parent INTEGER, outgoing INTEGER,
         PRIMARY KEY(chat,message))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS recaption_outputs (
+        chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        file_id TEXT NOT NULL, kind TEXT NOT NULL, caption TEXT, entities TEXT,
+        PRIMARY KEY(chat_id, message_id, user_id))""")
     db.commit()
 
 
