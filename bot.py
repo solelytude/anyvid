@@ -1854,7 +1854,10 @@ async def post_init(application: Application):
             status_message=status, selection=selection,
             default_profile_id=profile_id, file_size=row["file_size"],
             file_name=row.get("file_name"), file_unique_id=row.get("file_unique_id"),
-            default_include_audio=include_audio, default_display_name=display_name)
+            default_include_audio=include_audio, default_display_name=display_name,
+            source_message_id=(USER_STORE.retry_source(
+                row["chat_id"], row["original_message_id"], row["user_id"])
+                or row["original_message_id"]))
         if awaiting_selection:
             pending_videos[token] = job
         application.bot_data["video_queue"].put_nowait(job)
