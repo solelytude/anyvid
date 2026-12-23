@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from types import SimpleNamespace
-from delete_files import init_deletions, record, resolve_retry_source
+from delete_files import init_deletions, record, resolve_retry_source, resolve_action_source
 from storage import SettingsStore
 
 
@@ -29,3 +29,14 @@ class RetrySourceTests(unittest.TestCase):
             store.remember_retry_source(10, 20, 30, 40)
             self.assertEqual(store.latest_retry_source(10, 40), 30)
             store.close()
+    def test_caption_source_id_is_explicit_and_owner_scoped(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = SettingsStore(d + "/test.sqlite3")
+            store.remember_original_source(10, 300, 40)
+            store.remember_retry_source(10, 301, 300, 40)
+            self.assertEqual(resolve_action_source(store, 10, "300", 40), 300)
+            self.assertIsNone(resolve_action_source(store, 10, "301", 40))
+            self.assertIsNone(resolve_action_source(store, 10, "300", 41))
+            self.assertIsNone(resolve_action_source(store, 10, "not-an-id", 40))
+            store.close()
+
