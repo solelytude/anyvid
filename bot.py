@@ -1701,9 +1701,9 @@ async def process_video(pending, profile, status_message,
                         if original_entities:
                             caption_kwargs["caption_entities"] = original_entities
                 if caption_kwargs.get("parse_mode") == ParseMode.HTML:
-                    caption_kwargs["caption"] += "\n/again · /recaption"
+                    caption_kwargs["caption"] += "\n/again" + (" · /recaption" if caption_type == "specs" else "")
                 else:
-                    caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + "\n/again · /recaption").strip()
+                    caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + "\n/again" + (" · /recaption" if caption_type == "specs" else "")).strip()
                 filename = _output_filename(file_name)
                 try:
                     with output_path.open("rb") as output_file:
@@ -1724,8 +1724,9 @@ async def process_video(pending, profile, status_message,
                             read_timeout=300, write_timeout=300, connect_timeout=60)
                 context.bot_data["store"].remember_retry_source(
                     original_message.chat_id, sent.message_id, original_message.message_id, pending[1])
-                remember_output(context.bot_data["store"], sent, pending[1],
-                                original_message.caption, original_message.caption_entities)
+                if caption_type == "specs":
+                    remember_output(context.bot_data["store"], sent, pending[1],
+                                    original_message.caption, original_message.caption_entities)
             if status_message:
                 try:
                     await status_message.delete()
@@ -1853,8 +1854,6 @@ async def post_init(application: Application):
     public_commands = [
         BotCommand("start", "Start AnyVid"),
         BotCommand("options", "AnyVid options"),
-        BotCommand("again", "Process the last video again"),
-        BotCommand("recaption", "Resend encoded file with original caption"),
         BotCommand("monthly", "Monthly Usage"),
     ]
     await application.bot.set_my_commands(public_commands)
