@@ -16,6 +16,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
 import bot as shared
 from storage import SettingsStore
 from recaption import recaption_command, remember_output
+from delete_files import (TrackingBot, init_deletions, observe, bind_output, delete_command, delete_keyboard, delete_files_callback)
 
 log = logging.getLogger("anyvoice")
 LEVELS = (15, 25, 40, 60)
@@ -125,6 +126,8 @@ async def options(update, context):
     level = context.bot_data["voice_store"].level(update.effective_chat.id)
     rows = list(keyboard("default", level).inline_keyboard)
     rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
+    rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
+    rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
     await update.effective_message.reply_text(f"Default encode level: {level} kbps", reply_markup=InlineKeyboardMarkup(rows))
 
 
@@ -147,6 +150,32 @@ async def callback(update, context):
     parts = (q.data or "").split(":")
     store = context.bot_data["voice_store"]
     chat = update.effective_chat.id
+    if parts[0] == "voicehelp":
+        await q.answer()
+        rows = list(keyboard("default", store.level(chat)).inline_keyboard)
+        rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
+        rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
+        rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
+        await q.edit_message_text("Send an audio or video file to encode it as Opus. Reply to an encoded file with /recaption or /delete.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="voicedelete:back")]]))
+        return
+    if parts[0] == "deletefiles":
+        await q.answer()
+        await delete_files_callback(update, context, InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="voicedelete:back")]]))
+        return
+    if parts[0] == "voicedelete":
+        await q.answer()
+        if len(parts) == 2 and parts[1] == "menu":
+            await q.edit_message_text("Delete Files — select the number of recent bot messages:", reply_markup=delete_keyboard())
+        elif len(parts) == 2 and parts[1] == "back":
+            rows = list(keyboard("default", store.level(chat)).inline_keyboard)
+            rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
+            rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
+            rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
+            await q.edit_message_text("AnyVoice Options", reply_markup=InlineKeyboardMarkup(rows))
+        else:
+            # callback helper uses deletefiles: prefix only for its numeric suffix
+            await delete_files_callback(update, context, InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="voicedelete:back")]]))
+        return
     if parts[0] == "voicecaption":
         await q.answer()
         if len(parts) != 2:
@@ -155,6 +184,8 @@ async def callback(update, context):
             level = store.level(chat)
             rows = list(keyboard("default", level).inline_keyboard)
             rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
+            rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
+            rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
             await q.edit_message_text(f"Default encode level: {level} kbps", reply_markup=InlineKeyboardMarkup(rows))
         elif parts[1] in ("menu", "specs", "original", "none"):
             if parts[1] != "menu":
@@ -242,7 +273,7 @@ async def process(app, store, row):
             if entities:
                 kwargs["caption_entities"] = [MessageEntity.de_json(e, app.bot) for e in entities]
         elif caption_type == "specs":
-            kwargs["caption"] = f"Opus: {level} kbps\n/recaption"
+            kwargs["caption"] = f"Opus: {level} kbps\n/recaption · /delete"
         filename = Path(row["filename"] or "audio").stem + ".ogg"
         try:
             with output.open("rb") as f:
@@ -250,6 +281,7 @@ async def process(app, store, row):
         except TelegramError:
             with output.open("rb") as f:
                 sent = await app.bot.send_document(document=InputFile(f, filename=filename), **kwargs)
+    bind_output(store.shared, row["chat_id"], sent.message_id, row["message_id"], row["user_id"])
     if caption_type == "specs":
         remember_output(store.shared, sent, row["user_id"], row["caption"],
                         json.loads(row["entities"] or "[]"))
@@ -286,6 +318,7 @@ async def init(app):
     store = VoiceStore(shared.DATABASE_PATH)
     app.bot_data["voice_store"] = store
     app.bot_data["store"] = store.shared
+    init_deletions(store.shared)
     shared.USER_STORE = store.shared
     app.bot_data["wake"] = asyncio.Event()
     await app.bot.set_my_commands([BotCommand("start", "Start AnyVoice"),
@@ -297,11 +330,13 @@ async def init(app):
 def main():
     if not TOKEN:
         raise SystemExit("ANYVOICE_BOT_TOKEN is missing.")
-    app = (Application.builder().token(TOKEN).post_init(init)
+    app = (Application.builder().bot(TrackingBot(token=TOKEN)).post_init(init)
            .get_updates_read_timeout(40).get_updates_write_timeout(30)
            .get_updates_connect_timeout(15).get_updates_pool_timeout(15).build())
     app.add_handler(CommandHandler("captions_types", captions_types))
     app.add_handler(CommandHandler("recaption", recaption_command))
+    app.add_handler(CommandHandler("delete", delete_command))
+    app.add_handler(MessageHandler(filters.ALL, observe), group=-1)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("options", options))
     app.add_handler(CommandHandler("monthly", shared.monthly_usage))
