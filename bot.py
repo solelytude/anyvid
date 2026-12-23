@@ -23,6 +23,7 @@ from encoder import EncodingError, encode_profile, passthrough_video, probe_vide
 from file_cache import CACHE_DIR, CACHE_TTL_SECONDS, cleanup_expired_cache, get_cached_telegram_file
 from profiles import CUSTOM_PROFILE_ID, DEFAULT_PROFILE_ID, EncodingProfile, PROFILES
 from storage import SettingsStore
+from recaption import recaption_command, remember_output
 
 load_dotenv()
 logging.basicConfig(format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -1700,9 +1701,9 @@ async def process_video(pending, profile, status_message,
                         if original_entities:
                             caption_kwargs["caption_entities"] = original_entities
                 if caption_kwargs.get("parse_mode") == ParseMode.HTML:
-                    caption_kwargs["caption"] += "\n/again"
+                    caption_kwargs["caption"] += "\n/again · /recaption"
                 else:
-                    caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + "\n/again").strip()
+                    caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + "\n/again · /recaption").strip()
                 filename = _output_filename(file_name)
                 try:
                     with output_path.open("rb") as output_file:
@@ -1723,6 +1724,8 @@ async def process_video(pending, profile, status_message,
                             read_timeout=300, write_timeout=300, connect_timeout=60)
                 context.bot_data["store"].remember_retry_source(
                     original_message.chat_id, sent.message_id, original_message.message_id, pending[1])
+                remember_output(context.bot_data["store"], sent, pending[1],
+                                original_message.caption, original_message.caption_entities)
             if status_message:
                 try:
                     await status_message.delete()
@@ -1851,6 +1854,7 @@ async def post_init(application: Application):
         BotCommand("start", "Start AnyVid"),
         BotCommand("options", "AnyVid options"),
         BotCommand("again", "Process the last video again"),
+        BotCommand("recaption", "Resend encoded file with original caption"),
         BotCommand("monthly", "Monthly Usage"),
     ]
     await application.bot.set_my_commands(public_commands)
@@ -1888,6 +1892,7 @@ def main():
         .build()
     )
     application.add_handler(CommandHandler("again", again_command))
+    application.add_handler(CommandHandler("recaption", recaption_command))
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("options", options_menu))
     application.add_handler(CommandHandler("help", help_menu))

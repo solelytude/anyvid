@@ -15,6 +15,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
 
 import bot as shared
 from storage import SettingsStore
+from recaption import recaption_command, remember_output
 
 log = logging.getLogger("anyvoice")
 LEVELS = (15, 25, 40, 60)
@@ -192,13 +193,17 @@ async def process(app, store, row):
             entities = json.loads(row["entities"] or "[]")
             if entities:
                 kwargs["caption_entities"] = [MessageEntity.de_json(e, app.bot) for e in entities]
+        if len((row["caption"] or "").encode("utf-16-le")) // 2 <= 1012:
+            kwargs["caption"] = ((row["caption"] or "") + "\n/recaption").lstrip("\n")
         filename = Path(row["filename"] or "audio").stem + ".ogg"
         try:
             with output.open("rb") as f:
-                await app.bot.send_voice(voice=InputFile(f, filename=filename), **kwargs)
+                sent = await app.bot.send_voice(voice=InputFile(f, filename=filename), **kwargs)
         except TelegramError:
             with output.open("rb") as f:
-                await app.bot.send_document(document=InputFile(f, filename=filename), **kwargs)
+                sent = await app.bot.send_document(document=InputFile(f, filename=filename), **kwargs)
+    remember_output(store.shared, sent, row["user_id"], row["caption"],
+                    json.loads(row["entities"] or "[]"))
     store.state(row["id"], "done")
     try:
         await app.bot.delete_message(chat_id=row["chat_id"], message_id=row["status_id"])
@@ -236,6 +241,7 @@ async def init(app):
     app.bot_data["wake"] = asyncio.Event()
     await app.bot.set_my_commands([BotCommand("start", "Start AnyVoice"),
                                    BotCommand("options", "Default encode level"),
+                                   BotCommand("recaption", "Resend with original caption"),
                                    BotCommand("monthly", "Monthly Usage")])
     app.create_task(worker(app))
 
@@ -246,6 +252,7 @@ def main():
     app = (Application.builder().token(TOKEN).post_init(init)
            .get_updates_read_timeout(40).get_updates_write_timeout(30)
            .get_updates_connect_timeout(15).get_updates_pool_timeout(15).build())
+    app.add_handler(CommandHandler("recaption", recaption_command))
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("options", options))
     app.add_handler(CommandHandler("monthly", shared.monthly_usage))

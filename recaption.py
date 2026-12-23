@@ -1,0 +1,66 @@
+"""Resend an encoded Telegram file with its original caption (no re-encoding)."""
+from telegram import MessageEntity, ReplyParameters
+from telegram.error import TelegramError
+import json
+
+
+def remember_output(store, sent, user_id, caption, entities):
+    """Persist the encoded Telegram file ID and original caption, scoped to its owner."""
+    media = next(((kind, getattr(sent, kind, None))
+                  for kind in ("video", "audio", "voice", "document")
+                  if getattr(sent, kind, None)), None)
+    if not media:
+        return
+    kind, file = media
+    db = store._connection
+    db.execute("""CREATE TABLE IF NOT EXISTS recaption_outputs (
+        chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        file_id TEXT NOT NULL, kind TEXT NOT NULL, caption TEXT, entities TEXT,
+        PRIMARY KEY(chat_id, message_id, user_id))""")
+    db.execute("INSERT OR REPLACE INTO recaption_outputs VALUES (?,?,?,?,?,?,?)",
+               (sent.chat_id, sent.message_id, user_id, file.file_id, kind, caption,
+                json.dumps([e.to_dict() if hasattr(e, "to_dict") else e for e in (entities or [])])))
+    db.commit()
+
+
+async def recaption_command(update, context):
+    import bot as shared
+    if not shared._is_authorized(update):
+        await shared._deny_access(update)
+        return
+    message = update.effective_message
+    chat_id, user_id = update.effective_chat.id, update.effective_user.id
+    reply = message.reply_to_message
+    db = context.bot_data["store"]._connection
+    # The table may not exist yet, including after an upgrade.
+    db.execute("""CREATE TABLE IF NOT EXISTS recaption_outputs (
+        chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        file_id TEXT NOT NULL, kind TEXT NOT NULL, caption TEXT, entities TEXT,
+        PRIMARY KEY(chat_id, message_id, user_id))""")
+    if reply:
+        row = db.execute("SELECT file_id,kind,caption,entities FROM recaption_outputs "
+                         "WHERE chat_id=? AND message_id=? AND user_id=?",
+                         (chat_id, reply.message_id, user_id)).fetchone()
+    else:
+        row = db.execute("SELECT file_id,kind,caption,entities FROM recaption_outputs "
+                         "WHERE chat_id=? AND user_id=? ORDER BY rowid DESC LIMIT 1",
+                         (chat_id, user_id)).fetchone()
+    if not row:
+        await message.reply_text("Encoded file not found. Reply to an encoded file with /recaption.")
+        return
+    file_id, kind, caption, entities = row
+    kwargs = dict(chat_id=chat_id, caption=caption or "",
+                  reply_parameters=ReplyParameters(message_id=message.message_id),
+                  read_timeout=300, write_timeout=300, connect_timeout=60)
+    if entities:
+        parsed = json.loads(entities)
+        if parsed:
+            kwargs["caption_entities"] = [MessageEntity.de_json(e, context.bot) for e in parsed]
+    try:
+        if kind == "document":
+            kwargs["disable_content_type_detection"] = True
+        sent = await getattr(context.bot, "send_" + kind)(**{kind: file_id}, **kwargs)
+    except TelegramError:
+        await message.reply_text("Could not resend the encoded file. Please encode it again.")
+        return
+    remember_output(context.bot_data["store"], sent, user_id, caption, json.loads(entities or "[]"))
