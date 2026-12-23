@@ -193,6 +193,8 @@ async def process(app, store, row):
             entities = json.loads(row["entities"] or "[]")
             if entities:
                 kwargs["caption_entities"] = [MessageEntity.de_json(e, app.bot) for e in entities]
+        if len((row["caption"] or "").encode("utf-16-le")) // 2 <= 1012:
+            kwargs["caption"] = ((row["caption"] or "") + "\n/recaption").lstrip("\n")
         filename = Path(row["filename"] or "audio").stem + ".ogg"
         try:
             with output.open("rb") as f:
