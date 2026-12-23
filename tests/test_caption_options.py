@@ -26,7 +26,7 @@ class CaptionOptionsTests(unittest.TestCase):
             update = SimpleNamespace(effective_message=msg, effective_chat=SimpleNamespace(id=1),
                                      effective_user=SimpleNamespace(id=2))
             ctx = SimpleNamespace(bot_data={"store": store})
-            with patch("bot._is_authorized", return_value=True):
+            with patch.object(store, "is_allowed", return_value=True):
                 asyncio.run(recaption_command(update, ctx))
             self.assertIn("only", msg.reply_text.await_args.args[0])
             store.close()
