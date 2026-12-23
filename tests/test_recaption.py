@@ -27,7 +27,8 @@ class RecaptionTests(unittest.TestCase):
             update = SimpleNamespace(effective_message=msg, effective_chat=SimpleNamespace(id=10),
                                      effective_user=SimpleNamespace(id=40))
             ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
-            with patch("bot._is_authorized", return_value=True):
+            store.is_allowed = lambda user_id: user_id == 40
+            with patch.dict("sys.modules", {}):
                 asyncio.run(recaption_command(update, ctx))
                 kwargs = bot.send_video.await_args.kwargs
                 self.assertEqual(kwargs["video"], "encoded-id")
