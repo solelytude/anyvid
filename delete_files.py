@@ -1,0 +1,163 @@
+"""Track Telegram messages and delete only messages belonging to the requesting user."""
+import logging
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import ExtBot
+from telegram.error import TelegramError
+
+log = logging.getLogger(__name__)
+_store = None
+
+
+def init_deletions(store):
+    global _store
+    _store = store
+    db = store._connection
+    db.execute("""CREATE TABLE IF NOT EXISTS deletion_messages (
+        chat INTEGER, message INTEGER, owner INTEGER, parent INTEGER, outgoing INTEGER,
+        PRIMARY KEY(chat,message))""")
+    db.commit()
+
+
+def record(chat, message, owner, parent=None, outgoing=False):
+    if _store is None or not chat or not message:
+        return
+    db = _store._connection
+    db.execute("""INSERT OR REPLACE INTO deletion_messages VALUES (?,?,?,?,?)""",
+               (chat, message, owner, parent, int(outgoing)))
+    db.commit()
+
+
+class TrackingBot(ExtBot):
+    async def _track(self, method, *args, **kwargs):
+        result = await method(*args, **kwargs)
+        if _store is not None and getattr(result, "message_id", None):
+            chat = result.chat_id
+            reply = kwargs.get("reply_parameters")
+            parent = getattr(reply, "message_id", None) or kwargs.get("reply_to_message_id")
+            owner = None
+            if parent:
+                row = _store._connection.execute(
+                    "SELECT owner FROM deletion_messages WHERE chat=? AND message=?",
+                    (chat, parent)).fetchone()
+                if row:
+                    owner = row[0]
+                if owner is None:
+                    row = _store._connection.execute(
+                        "SELECT user_id FROM retry_sources WHERE chat_id=? AND message_id=?",
+                        (chat, parent)).fetchone()
+                    if row:
+                        owner = row[0]
+            record(chat, result.message_id, owner, parent, True)
+        return result
+
+    async def send_message(self, *a, **kw):
+        return await self._track(super().send_message, *a, **kw)
+
+    async def send_video(self, *a, **kw):
+        return await self._track(super().send_video, *a, **kw)
+
+    async def send_document(self, *a, **kw):
+        return await self._track(super().send_document, *a, **kw)
+
+    async def send_voice(self, *a, **kw):
+        return await self._track(super().send_voice, *a, **kw)
+
+    async def send_audio(self, *a, **kw):
+        return await self._track(super().send_audio, *a, **kw)
+
+    async def forward_message(self, *a, **kw):
+        return await self._track(super().forward_message, *a, **kw)
+
+
+async def observe(update, context):
+    msg = update.effective_message
+    if not msg or not update.effective_user or not update.effective_chat:
+        return
+    parent = msg.reply_to_message
+    record(update.effective_chat.id, msg.message_id, update.effective_user.id,
+           parent.message_id if parent else None, False)
+
+
+def bind_output(store, chat, output, source, owner):
+    store.remember_retry_source(chat, output, source, owner)
+    record(chat, output, owner, source, True)
+    record(chat, source, owner)
+
+
+def delete_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(str(n), callback_data=f"deletefiles:{n}")]
+        for n in (10, 24, 50, 100)
+    ] + [[InlineKeyboardButton("⬅️ Back", callback_data="deletefiles:back")]])
+
+
+async def remove_ids(bot, chat, ids):
+    removed = failed = 0
+    db = _store._connection
+    for mid in sorted(set(ids), reverse=True):
+        try:
+            await bot.delete_message(chat_id=chat, message_id=mid)
+        except TelegramError:
+            failed += 1
+            continue
+        db.execute("DELETE FROM deletion_messages WHERE chat=? AND message=?", (chat, mid))
+        db.execute("DELETE FROM recaption_outputs WHERE chat_id=? AND message_id=?", (chat, mid))
+        db.execute("DELETE FROM retry_sources WHERE chat_id=? AND (message_id=? OR source_id=?)",
+                   (chat, mid, mid))
+        db.commit()
+        removed += 1
+    return removed, failed
+
+
+async def delete_command(update, context):
+    import bot as shared
+    if not shared._is_authorized(update):
+        await shared._deny_access(update)
+        return
+    msg = update.effective_message
+    chat, owner = update.effective_chat.id, update.effective_user.id
+    store = context.bot_data["store"]
+    db = store._connection
+    reply = msg.reply_to_message
+    if reply:
+        row = db.execute("SELECT source_id FROM retry_sources WHERE chat_id=? AND message_id=? AND user_id=?",
+                         (chat, reply.message_id, owner)).fetchone()
+    else:
+        row = db.execute("SELECT source_id FROM retry_sources WHERE chat_id=? AND user_id=? "
+                         "AND message_id!=source_id ORDER BY rowid DESC LIMIT 1", (chat, owner)).fetchone()
+    if not row:
+        await msg.reply_text("Encoded file not found. Reply to its message with /delete.")
+        return
+    source = row[0]
+    ids = {source}
+    ids.update(r[0] for r in db.execute(
+        "SELECT message_id FROM retry_sources WHERE chat_id=? AND source_id=? AND user_id=?",
+        (chat, source, owner)))
+    # Include direct replies to the original, including status and user replies.
+    ids.update(r[0] for r in db.execute(
+        "SELECT message FROM deletion_messages WHERE chat=? AND parent=?", (chat, source)))
+    ids.add(msg.message_id)
+    ok, failed = await remove_ids(context.bot, chat, ids)
+    if failed:
+        await context.bot.send_message(chat, f"Deleted {ok}; could not delete {failed} message(s).")
+
+
+async def delete_files_callback(update, context, back):
+    q = update.callback_query
+    chat, owner = update.effective_chat.id, update.effective_user.id
+    action = q.data.split(":")[-1]
+    if action == "back":
+        await q.edit_message_text("Options", reply_markup=back)
+        return
+    if action not in ("10", "24", "50", "100"):
+        return
+    db = context.bot_data["store"]._connection
+    # In groups, only the user's own associated messages may be removed.
+    private = update.effective_chat.type == "private"
+    rows = db.execute("SELECT message FROM deletion_messages WHERE chat=? AND outgoing=1 "
+                      "AND (owner=? OR ?=1) AND message!=? ORDER BY message DESC LIMIT ?",
+                      (chat, owner, int(private), q.message.message_id, int(action))).fetchall()
+    ok, failed = await remove_ids(context.bot, chat, [r[0] for r in rows])
+    await q.edit_message_text(f"Deleted {ok} bot message(s)." +
+                              (f" Could not delete {failed}." if failed else ""),
+                              reply_markup=delete_keyboard())
