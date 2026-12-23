@@ -1715,7 +1715,7 @@ async def process_video(pending, profile, status_message,
                 action_commands = f"/again {source_message_id} · /delete {source_message_id}"
                 if caption_type == "specs":
                     action_commands = f"/again {source_message_id} · /recaption {source_message_id} · /delete {source_message_id}"
-                caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + "\\n" + action_commands).strip()
+                caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + chr(10) + action_commands).strip()
                 filename = _output_filename(file_name)
                 try:
                     with output_path.open("rb") as output_file:
