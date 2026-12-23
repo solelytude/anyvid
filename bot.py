@@ -24,6 +24,7 @@ from file_cache import CACHE_DIR, CACHE_TTL_SECONDS, cleanup_expired_cache, get_
 from profiles import CUSTOM_PROFILE_ID, DEFAULT_PROFILE_ID, EncodingProfile, PROFILES
 from storage import SettingsStore
 from recaption import recaption_command, remember_output
+from delete_files import (TrackingBot, init_deletions, observe, bind_output, delete_command, delete_keyboard, delete_files_callback)
 
 load_dotenv()
 logging.basicConfig(format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -358,6 +359,7 @@ def _options_keyboard(is_admin=False):
         [InlineKeyboardButton("Custom Level", callback_data="option:custom")],
         [InlineKeyboardButton("Levels Editor", callback_data="option:editor")],
         [InlineKeyboardButton("Captions Types", callback_data="option:captions")],
+        [InlineKeyboardButton("Delete Files", callback_data="option:deletefiles")],
         [InlineKeyboardButton("Help", callback_data="option:help")],
     ]
     if is_admin:
@@ -1309,6 +1311,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             logger.warning("Could not acknowledge a callback query; processing its action anyway.")
     chat_id = update.effective_chat.id
     store = context.application.bot_data["store"]
+    if action == "deletefiles":
+        await delete_files_callback(update, context, _options_keyboard(_is_admin(update)))
+        return
     if action == "nav":
         if len(parts) > 1 and parts[1] == "back":
             context.user_data.pop("custom_level_editor", None)
@@ -1341,6 +1346,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text(
                 "Captions Types\nChoose the caption for encoded videos:",
                 reply_markup=_caption_types_keyboard(caption_type))
+        elif target == "deletefiles":
+            await query.edit_message_text("Delete Files — select the number of recent bot messages:", reply_markup=delete_keyboard())
         elif target == "help":
             await query.edit_message_text("Help", reply_markup=_help_keyboard())
         elif target == "cancel":
@@ -1701,9 +1708,9 @@ async def process_video(pending, profile, status_message,
                         if original_entities:
                             caption_kwargs["caption_entities"] = original_entities
                 if caption_kwargs.get("parse_mode") == ParseMode.HTML:
-                    caption_kwargs["caption"] += "\n/again" + (" · /recaption" if caption_type == "specs" else "")
+                    caption_kwargs["caption"] += "\n/again" + (" · /recaption · /delete" if caption_type == "specs" else "")
                 else:
-                    caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + "\n/again" + (" · /recaption" if caption_type == "specs" else "")).strip()
+                    caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + "\n/again" + (" · /recaption · /delete" if caption_type == "specs" else "")).strip()
                 filename = _output_filename(file_name)
                 try:
                     with output_path.open("rb") as output_file:
@@ -1722,8 +1729,7 @@ async def process_video(pending, profile, status_message,
                             **caption_kwargs,
                             reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             read_timeout=300, write_timeout=300, connect_timeout=60)
-                context.bot_data["store"].remember_retry_source(
-                    original_message.chat_id, sent.message_id, original_message.message_id, pending[1])
+                bind_output(context.bot_data["store"], original_message.chat_id, sent.message_id, original_message.message_id, pending[1])
                 if caption_type == "specs":
                     remember_output(context.bot_data["store"], sent, pending[1],
                                     original_message.caption, original_message.caption_entities)
@@ -1768,6 +1774,7 @@ async def post_init(application: Application):
         str(DATABASE_PATH), initial_user_ids=ALLOWED_USER_IDS,
         admin_user_ids=admin_ids)
     application.bot_data["store"] = USER_STORE
+    init_deletions(USER_STORE)
     application.bot_data["video_queue"] = asyncio.Queue()
     application.bot_data["active_job"] = None
     application.bot_data["active_task"] = None
@@ -1880,7 +1887,7 @@ def main():
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing. Set it in your environment variables.")
     application = (
         Application.builder()
-        .token(BOT_TOKEN)
+        .bot(TrackingBot(token=BOT_TOKEN))
         .post_init(post_init)
         # getUpdates HTTP timeouts belong to the builder in PTB 21.x/22.x,
         # not to Application.run_polling().
@@ -1892,6 +1899,8 @@ def main():
     )
     application.add_handler(CommandHandler("again", again_command))
     application.add_handler(CommandHandler("recaption", recaption_command))
+    application.add_handler(CommandHandler("delete", delete_command))
+    application.add_handler(MessageHandler(filters.ALL, observe), group=-1)
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("options", options_menu))
     application.add_handler(CommandHandler("help", help_menu))
