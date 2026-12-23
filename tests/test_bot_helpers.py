@@ -68,7 +68,7 @@ class ForwardCommentLevelTests(unittest.TestCase):
         self.assertIn("Captions Types", option_labels)
         self.assertNotIn("Levels Editor (Beta)", option_labels)
         self.assertNotIn("Levels Editor (Beta)", help_labels)
-        self.assertEqual(option_labels[-1], "❌ Cancel")
+        self.assertEqual(option_labels[-1], "❌ Close")
         self.assertEqual(help_labels[-1], "⬅️ Back")
 
     def test_non_level_comments_are_ignored(self):
