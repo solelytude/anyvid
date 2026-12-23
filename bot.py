@@ -980,6 +980,9 @@ async def _flush_video_intake(application, generation):
                     file_unique_id=entry["file_unique_id"],
                     default_include_audio=default_include_audio,
                     default_display_name=default_display_name)
+                if status:
+                    application.bot_data["store"].remember_retry_source(
+                        entry["chat_id"], status.message_id, message.message_id, entry["user_id"])
                 if auto_profile_id is None:
                     pending_videos[job.token] = job
                 application.bot_data["store"].update_video_job(
@@ -1209,9 +1212,10 @@ async def _cancel_video_job(application, chat_id, user_id, token):
         except TelegramError:
             pass
     try:
-        await application.bot.send_message(
+        sent = await application.bot.send_message(
             chat_id=chat_id, text="❌ Cancelled\n/again",
             reply_parameters=ReplyParameters(message_id=target["original_message_id"]))
+        store.remember_retry_source(chat_id, sent.message_id, target["original_message_id"], user_id)
     except TelegramError:
         logger.exception("Could not post cancellation confirmation for job %s.", token)
     return True
