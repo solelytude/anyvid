@@ -259,12 +259,13 @@ async def again_command(update, context):
         return
     message = update.effective_message
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
-    if not context.args:
+    args = getattr(context, "args", []) or []
+    if not args:
         await message.reply_text("Use /again with the source ID shown in the encoded file caption.")
         return
     from delete_files import resolve_action_source
     source_id = resolve_action_source(context.bot_data["voice_store"].shared,
-                                      chat_id, context.args[0], user_id)
+                                      chat_id, args[0], user_id)
     if source_id is None:
         await message.reply_text("Original file not found, or it does not belong to your account.")
         return
