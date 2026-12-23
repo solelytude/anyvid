@@ -88,6 +88,34 @@ def bind_output(store, chat, output, source, owner):
     record(chat, source, owner)
 
 
+def resolve_retry_source(store, chat, message, owner):
+    """Resolve the exact source behind a replied-to bot message.
+
+    Follow the recorded reply-parent chain so replies to status messages also
+    resolve to their own source instead of silently falling back to the latest file.
+    """
+    if message is None:
+        return store.latest_retry_source(chat, owner)
+    message_id = getattr(message, "message_id", None)
+    seen = set()
+    db = store._connection
+    for _ in range(8):
+        if not message_id or message_id in seen:
+            break
+        seen.add(message_id)
+        source = store.retry_source(chat, message_id, owner)
+        if source is not None:
+            return source
+        row = db.execute(
+            "SELECT parent FROM deletion_messages WHERE chat=? AND message=? AND owner=?",
+            (chat, message_id, owner),
+        ).fetchone()
+        if not row or not row[0]:
+            break
+        message_id = row[0]
+    return None
+
+
 def delete_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(str(n), callback_data=f"deletefiles:{n}")]
@@ -114,25 +142,25 @@ async def remove_ids(bot, chat, ids):
 
 
 async def delete_command(update, context):
-    import bot as shared
-    if not shared._is_authorized(update):
-        await shared._deny_access(update)
-        return
     msg = update.effective_message
-    chat, owner = update.effective_chat.id, update.effective_user.id
-    store = context.bot_data["store"]
+    store = context.bot_data.get("store")
+    user = update.effective_user
+    if not store or not user or not store.is_allowed(user.id):
+        if msg:
+            await msg.reply_text("Access denied. This is a private bot.")
+        return
+    chat, owner = update.effective_chat.id, user.id
     db = store._connection
     reply = msg.reply_to_message
     if reply:
-        row = db.execute("SELECT source_id FROM retry_sources WHERE chat_id=? AND message_id=? AND user_id=?",
-                         (chat, reply.message_id, owner)).fetchone()
+        source = resolve_retry_source(store, chat, reply, owner)
     else:
         row = db.execute("SELECT source_id FROM retry_sources WHERE chat_id=? AND user_id=? "
                          "AND message_id!=source_id ORDER BY rowid DESC LIMIT 1", (chat, owner)).fetchone()
-    if not row:
+        source = row[0] if row else None
+    if source is None:
         await msg.reply_text("Encoded file not found. Reply to its message with /delete.")
         return
-    source = row[0]
     ids = {source}
     ids.update(r[0] for r in db.execute(
         "SELECT message_id FROM retry_sources WHERE chat_id=? AND source_id=? AND user_id=?",
