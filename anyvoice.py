@@ -77,6 +77,8 @@ class VoiceStore:
         self.db.commit()
 
     def add(self, job):
+        job = dict(job)
+        job.setdefault("source_message_id", job.get("message_id"))
         self.db.execute("""INSERT INTO voice_jobs
             (id,chat_id,user_id,file_id,unique_id,filename,size,message_id,status_id,caption,entities,source_message_id)
             VALUES (:id,:chat_id,:user_id,:file_id,:unique_id,:filename,:size,:message_id,:status_id,:caption,:entities,:source_message_id)""", job)
