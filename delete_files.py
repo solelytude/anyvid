@@ -166,8 +166,9 @@ async def delete_command(update, context):
         return
     chat, owner = update.effective_chat.id, user.id
     db = store._connection
-    source = resolve_action_source(store, chat, context.args[0], owner) if context.args else None
-    if source is None and not context.args and msg.reply_to_message:
+    args = getattr(context, "args", []) or []
+    source = resolve_action_source(store, chat, args[0], owner) if args else None
+    if source is None and not args and msg.reply_to_message:
         source = resolve_retry_source(store, chat, msg.reply_to_message, owner)
     if source is None:
         await msg.reply_text("Original file not found. Use /delete with the source ID shown in the encoded file caption.")
