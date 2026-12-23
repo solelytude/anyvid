@@ -68,11 +68,13 @@ class VideoJob:
     file_unique_id: str | None = None
     default_include_audio: bool = True
     default_display_name: str | None = None
+    source_message_id: int | None = None
 
     @property
     def pending(self):
         return (self.chat_id, self.user_id, self.file_id, self.original_message,
-                self.file_size, self.file_name, self.file_unique_id)
+                self.file_size, self.file_name, self.file_unique_id,
+                self.source_message_id)
 
 
 pending_videos: dict[str, VideoJob] = {}
@@ -365,7 +367,7 @@ def _options_keyboard(is_admin=False):
     ]
     if is_admin:
         rows.insert(0, [InlineKeyboardButton("Manage Users", callback_data="option:users")])
-    rows.append([InlineKeyboardButton("❌ Cancel", callback_data="option:cancel")])
+    rows.append([InlineKeyboardButton("❌ Close", callback_data="option:cancel")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -983,7 +985,8 @@ async def _flush_video_intake(application, generation):
                     file_name=entry["file_name"],
                     file_unique_id=entry["file_unique_id"],
                     default_include_audio=default_include_audio,
-                    default_display_name=default_display_name)
+                    default_display_name=default_display_name,
+                    source_message_id=entry.get("source_message_id", message.message_id))
                 if status:
                     application.bot_data["store"].remember_retry_source(
                         entry["chat_id"], status.message_id, message.message_id, entry["user_id"])
@@ -1013,7 +1016,8 @@ async def _flush_video_intake(application, generation):
                         user_id=entry["user_id"], file_id=entry["file_id"],
                         original_message=entry["message"], status_message=None,
                         selection=fallback_selection,
-                        default_profile_id=default_profile)
+                        default_profile_id=default_profile,
+                        source_message_id=entry.get("source_message_id", entry["message"].message_id))
                     application.bot_data["video_queue"].put_nowait(fallback_job)
 
 
@@ -1023,28 +1027,24 @@ async def again_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     message = update.effective_message
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
-    store = context.bot_data["store"]
-    reply = message.reply_to_message
-    source_id = resolve_retry_source(store, chat_id, reply, user_id)
-    if source_id is None and reply:
-        parent = getattr(reply, "reply_to_message", None)
-        if parent and extract_video(parent):
-            source_id = parent.message_id
-        elif extract_video(reply):
-            source_id = reply.message_id
+    if not context.args:
+        await message.reply_text("Use /again with the source ID shown in the encoded file caption.")
+        return
+    from delete_files import resolve_action_source
+    source_id = resolve_action_source(context.bot_data["store"], chat_id, context.args[0], user_id)
     if source_id is None:
-        await message.reply_text("Original file not found. Please send it again.")
+        await message.reply_text("Original file not found, or it does not belong to your account.")
         return
     try:
         original = await context.bot.forward_message(
             chat_id=chat_id, from_chat_id=chat_id, message_id=source_id)
     except TelegramError:
-        await message.reply_text("Could not forward the original file. Please send it again.")
+        await message.reply_text("Could not resend the original file. It may have been deleted.")
         return
-    await receive_video(update, context, original=original)
+    await receive_video(update, context, original=original, source_message_id=source_id)
 
 
-async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE, original=None):
+async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE, original=None, source_message_id=None):
     if not _is_authorized(update):
         await _deny_access(update)
         return
@@ -1070,12 +1070,14 @@ async def receive_video(update: Update, context: ContextTypes.DEFAULT_TYPE, orig
         "file_size": file_size, "file_name": file_name,
         "file_unique_id": file_unique_id,
         "message": message, "media_group_id": message.media_group_id,
+        "source_message_id": source_message_id or message.message_id,
         "caption": message.caption,
         "caption_entities": [entity.to_dict() for entity in (message.caption_entities or [])],
         "comment_profile_id": comment_profile_id,
     }
     lock = application.bot_data["video_intake_lock"]
-    application.bot_data["store"].remember_original_source(entry["chat_id"], message.message_id, entry["user_id"])
+    application.bot_data["store"].remember_original_source(
+        entry["chat_id"], entry["source_message_id"], entry["user_id"])
     application.bot_data["store"].add_video_job(
         token=token, chat_id=entry["chat_id"], user_id=entry["user_id"],
         file_id=file_id, file_size=file_size, file_name=file_name,
@@ -1705,10 +1707,11 @@ async def process_video(pending, profile, status_message,
                         original_entities = getattr(original_message, "caption_entities", None)
                         if original_entities:
                             caption_kwargs["caption_entities"] = original_entities
-                if caption_kwargs.get("parse_mode") == ParseMode.HTML:
-                    caption_kwargs["caption"] += "\n/again" + (" · /recaption · /delete" if caption_type == "specs" else "")
-                else:
-                    caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + "\n/again" + (" · /recaption · /delete" if caption_type == "specs" else "")).strip()
+                source_message_id = pending[7] if len(pending) > 7 and pending[7] else original_message.message_id
+                action_commands = f"/again {source_message_id} · /delete {source_message_id}"
+                if caption_type == "specs":
+                    action_commands = f"/again {source_message_id} · /recaption {source_message_id} · /delete {source_message_id}"
+                caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + "\\n" + action_commands).strip()
                 filename = _output_filename(file_name)
                 try:
                     with output_path.open("rb") as output_file:
@@ -1727,7 +1730,9 @@ async def process_video(pending, profile, status_message,
                             **caption_kwargs,
                             reply_parameters=ReplyParameters(message_id=original_message.message_id),
                             read_timeout=300, write_timeout=300, connect_timeout=60)
-                bind_output(context.bot_data["store"], original_message.chat_id, sent.message_id, original_message.message_id, pending[1])
+                bind_output(context.bot_data["store"], original_message.chat_id, sent.message_id,
+                            pending[7] if len(pending) > 7 and pending[7] else original_message.message_id,
+                            pending[1])
                 if caption_type == "specs":
                     remember_output(context.bot_data["store"], sent, pending[1],
                                     original_message.caption, original_message.caption_entities)
