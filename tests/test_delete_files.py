@@ -10,7 +10,7 @@ import delete_files as d
 class DeleteFilesTests(unittest.TestCase):
     def test_delete_linked_messages_and_replies_only(self):
         with tempfile.TemporaryDirectory() as tmp:
-            store = SettingsStore(tmp + "/db")
+            store = SettingsStore(tmp + "/db", initial_user_ids={7})
             d.init_deletions(store)
             d.record(1, 10, 7)
             d.bind_output(store, 1, 20, 10, 7)
