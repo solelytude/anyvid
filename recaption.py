@@ -24,9 +24,12 @@ def remember_output(store, sent, user_id, caption, entities):
 
 
 async def recaption_command(update, context):
-    import bot as shared
-    if not shared._is_authorized(update):
-        await shared._deny_access(update)
+    # Use the running application’s store, not a second import of bot.py
+    # (the video bot may be running as __main__).
+    store = context.bot_data.get("store")
+    user = update.effective_user
+    if not user or store is None or not store.is_allowed(user.id):
+        await update.effective_message.reply_text("Access denied. This is a private bot.")
         return
     message = update.effective_message
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
