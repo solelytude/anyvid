@@ -48,6 +48,18 @@ class VoiceStore:
         )""")
         self.db.commit()
 
+    def caption_type(self, chat):
+        self.db.execute("CREATE TABLE IF NOT EXISTS voice_caption_types (chat_id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
+        row = self.db.execute("SELECT value FROM voice_caption_types WHERE chat_id=?", (chat,)).fetchone()
+        return row[0] if row and row[0] in ("specs", "original", "none") else "original"
+
+    def set_caption_type(self, chat, value):
+        if value not in ("specs", "original", "none"):
+            raise ValueError("Invalid caption type")
+        self.caption_type(chat)
+        self.db.execute("INSERT OR REPLACE INTO voice_caption_types VALUES (?,?)", (chat, value))
+        self.db.commit()
+
     def level(self, chat):
         row = self.db.execute("SELECT level FROM voice_defaults WHERE chat_id=?", (chat,)).fetchone()
         return row[0] if row and row[0] in LEVELS else 15
@@ -111,7 +123,21 @@ async def options(update, context):
     if not await authorized(update, context):
         return
     level = context.bot_data["voice_store"].level(update.effective_chat.id)
-    await update.effective_message.reply_text(f"Default encode level: {level} kbps", reply_markup=keyboard("default", level))
+    rows = list(keyboard("default", level).inline_keyboard)
+    rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
+    await update.effective_message.reply_text(f"Default encode level: {level} kbps", reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def captions_types(update, context):
+    if not await authorized(update, context):
+        return
+    store = context.bot_data["voice_store"]
+    current = store.caption_type(update.effective_chat.id)
+    choices = (("specs", "Video's Specs"), ("original", "Original Video's Caption"), ("none", "No Caption"))
+    rows = [[InlineKeyboardButton(("✓ " if current == value else "") + label,
+             callback_data="voicecaption:" + value)] for value, label in choices]
+    rows.append([InlineKeyboardButton("⬅️ Back", callback_data="voicecaption:back")])
+    await update.effective_message.reply_text("Captions Types\nChoose the caption for encoded audio:", reply_markup=InlineKeyboardMarkup(rows))
 
 
 async def callback(update, context):
@@ -119,6 +145,27 @@ async def callback(update, context):
         return
     q = update.callback_query
     parts = (q.data or "").split(":")
+    store = context.bot_data["voice_store"]
+    chat = update.effective_chat.id
+    if parts[0] == "voicecaption":
+        await q.answer()
+        if len(parts) != 2:
+            return
+        if parts[1] == "back":
+            level = store.level(chat)
+            rows = list(keyboard("default", level).inline_keyboard)
+            rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
+            await q.edit_message_text(f"Default encode level: {level} kbps", reply_markup=InlineKeyboardMarkup(rows))
+        elif parts[1] in ("menu", "specs", "original", "none"):
+            if parts[1] != "menu":
+                store.set_caption_type(chat, parts[1])
+            current = store.caption_type(chat)
+            choices = (("specs", "Video's Specs"), ("original", "Original Video's Caption"), ("none", "No Caption"))
+            rows = [[InlineKeyboardButton(("✓ " if current == value else "") + label,
+                     callback_data="voicecaption:" + value)] for value, label in choices]
+            rows.append([InlineKeyboardButton("⬅️ Back", callback_data="voicecaption:back")])
+            await q.edit_message_text("Captions Types\nChoose the caption for encoded audio:", reply_markup=InlineKeyboardMarkup(rows))
+        return
     if len(parts) < 2 or not parts[-1].isdigit() or int(parts[-1]) not in LEVELS:
         await q.answer()
         return
@@ -188,13 +235,14 @@ async def process(app, store, row):
         await edit(app, row, "📤 Encoding complete. Uploading the result...")
         kwargs = dict(chat_id=row["chat_id"], reply_parameters=ReplyParameters(message_id=row["message_id"]),
                       read_timeout=300, write_timeout=300, connect_timeout=60)
-        if row["caption"]:
+        caption_type = store.caption_type(row["chat_id"])
+        if caption_type == "original" and row["caption"]:
             kwargs["caption"] = row["caption"]
             entities = json.loads(row["entities"] or "[]")
             if entities:
                 kwargs["caption_entities"] = [MessageEntity.de_json(e, app.bot) for e in entities]
-        if len((row["caption"] or "").encode("utf-16-le")) // 2 <= 1012:
-            kwargs["caption"] = ((row["caption"] or "") + "\n/recaption").lstrip("\n")
+        elif caption_type == "specs":
+            kwargs["caption"] = f"Opus: {level} kbps\n/recaption"
         filename = Path(row["filename"] or "audio").stem + ".ogg"
         try:
             with output.open("rb") as f:
@@ -202,8 +250,9 @@ async def process(app, store, row):
         except TelegramError:
             with output.open("rb") as f:
                 sent = await app.bot.send_document(document=InputFile(f, filename=filename), **kwargs)
-    remember_output(store.shared, sent, row["user_id"], row["caption"],
-                    json.loads(row["entities"] or "[]"))
+    if caption_type == "specs":
+        remember_output(store.shared, sent, row["user_id"], row["caption"],
+                        json.loads(row["entities"] or "[]"))
     store.state(row["id"], "done")
     try:
         await app.bot.delete_message(chat_id=row["chat_id"], message_id=row["status_id"])
@@ -241,7 +290,6 @@ async def init(app):
     app.bot_data["wake"] = asyncio.Event()
     await app.bot.set_my_commands([BotCommand("start", "Start AnyVoice"),
                                    BotCommand("options", "Default encode level"),
-                                   BotCommand("recaption", "Resend with original caption"),
                                    BotCommand("monthly", "Monthly Usage")])
     app.create_task(worker(app))
 
@@ -252,6 +300,7 @@ def main():
     app = (Application.builder().token(TOKEN).post_init(init)
            .get_updates_read_timeout(40).get_updates_write_timeout(30)
            .get_updates_connect_timeout(15).get_updates_pool_timeout(15).build())
+    app.add_handler(CommandHandler("captions_types", captions_types))
     app.add_handler(CommandHandler("recaption", recaption_command))
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("options", options))
