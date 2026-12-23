@@ -127,6 +127,7 @@ async def options(update, context):
     rows = list(keyboard("default", level).inline_keyboard)
     rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
     rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
+    rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
     await update.effective_message.reply_text(f"Default encode level: {level} kbps", reply_markup=InlineKeyboardMarkup(rows))
 
 
@@ -149,6 +150,14 @@ async def callback(update, context):
     parts = (q.data or "").split(":")
     store = context.bot_data["voice_store"]
     chat = update.effective_chat.id
+    if parts[0] == "voicehelp":
+        await q.answer()
+        rows = list(keyboard("default", store.level(chat)).inline_keyboard)
+        rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
+        rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
+        rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
+        await q.edit_message_text("Send an audio or video file to encode it as Opus. Reply to an encoded file with /recaption or /delete.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="voicedelete:back")]]))
+        return
     if parts[0] == "deletefiles":
         await q.answer()
         await delete_files_callback(update, context, InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="voicedelete:back")]]))
@@ -161,6 +170,7 @@ async def callback(update, context):
             rows = list(keyboard("default", store.level(chat)).inline_keyboard)
             rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
             rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
+            rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
             await q.edit_message_text("AnyVoice Options", reply_markup=InlineKeyboardMarkup(rows))
         else:
             # callback helper uses deletefiles: prefix only for its numeric suffix
@@ -175,6 +185,7 @@ async def callback(update, context):
             rows = list(keyboard("default", level).inline_keyboard)
             rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
             rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
+            rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
             await q.edit_message_text(f"Default encode level: {level} kbps", reply_markup=InlineKeyboardMarkup(rows))
         elif parts[1] in ("menu", "specs", "original", "none"):
             if parts[1] != "menu":
