@@ -45,7 +45,19 @@ async def recaption_command(update, context):
         chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
         file_id TEXT NOT NULL, kind TEXT NOT NULL, caption TEXT, entities TEXT,
         PRIMARY KEY(chat_id, message_id, user_id))""")
-    if reply:
+    source_id = None
+    args = getattr(context, "args", []) or []
+    if args:
+        from delete_files import resolve_action_source
+        source_id = resolve_action_source(store, chat_id, args[0], user_id)
+        row = db.execute(
+            "SELECT r.file_id,r.kind,r.caption,r.entities FROM recaption_outputs r "
+            "JOIN retry_sources s ON s.chat_id=r.chat_id AND s.message_id=r.message_id "
+            "AND s.user_id=r.user_id WHERE r.chat_id=? AND r.user_id=? AND s.source_id=? "
+            "ORDER BY r.rowid DESC LIMIT 1",
+            (chat_id, user_id, source_id)).fetchone() if source_id is not None else None
+    elif reply:
+        source_id = store.retry_source(chat_id, reply.message_id, user_id)
         row = db.execute("SELECT file_id,kind,caption,entities FROM recaption_outputs "
                          "WHERE chat_id=? AND message_id=? AND user_id=?",
                          (chat_id, reply.message_id, user_id)).fetchone()
@@ -53,8 +65,14 @@ async def recaption_command(update, context):
         row = db.execute("SELECT file_id,kind,caption,entities FROM recaption_outputs "
                          "WHERE chat_id=? AND user_id=? ORDER BY rowid DESC LIMIT 1",
                          (chat_id, user_id)).fetchone()
+        if row:
+            latest = db.execute(
+                "SELECT source_id FROM retry_sources WHERE chat_id=? AND user_id=? "
+                "AND message_id!=source_id ORDER BY rowid DESC LIMIT 1",
+                (chat_id, user_id)).fetchone()
+            source_id = latest[0] if latest else None
     if not row:
-        await message.reply_text("Encoded file not found. Reply to an encoded file with /recaption.")
+        await message.reply_text("Encoded file not found. Use /recaption with the source ID shown in the encoded file caption.")
         return
     file_id, kind, caption, entities = row
     kwargs = dict(chat_id=chat_id, caption=caption or "",
@@ -73,10 +91,6 @@ async def recaption_command(update, context):
         return
     from delete_files import bind_output
     store = context.bot_data["store"]
-    source = store.retry_source(chat_id, reply.message_id, user_id) if reply else None
-    if source is None:
-        row = store._connection.execute("SELECT source_id FROM retry_sources WHERE chat_id=? AND user_id=? AND message_id!=source_id ORDER BY rowid DESC LIMIT 1", (chat_id, user_id)).fetchone()
-        source = row[0] if row else None
-    if source is not None:
-        bind_output(store, chat_id, sent.message_id, source, user_id)
+    if source_id is not None:
+        bind_output(store, chat_id, sent.message_id, source_id, user_id)
     remember_output(store, sent, user_id, caption, json.loads(entities or "[]"))

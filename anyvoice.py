@@ -46,8 +46,12 @@ class VoiceStore:
             id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
             file_id TEXT NOT NULL, unique_id TEXT, filename TEXT, size INTEGER,
             message_id INTEGER NOT NULL, status_id INTEGER, caption TEXT, entities TEXT,
-            level INTEGER, state TEXT NOT NULL DEFAULT 'pending', created INTEGER NOT NULL DEFAULT (unixepoch())
+            level INTEGER, state TEXT NOT NULL DEFAULT 'pending', created INTEGER NOT NULL DEFAULT (unixepoch()),
+            source_message_id INTEGER
         )""")
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(voice_jobs)")}
+        if "source_message_id" not in columns:
+            self.db.execute("ALTER TABLE voice_jobs ADD COLUMN source_message_id INTEGER")
         self.db.commit()
 
     def caption_type(self, chat):
@@ -73,9 +77,11 @@ class VoiceStore:
         self.db.commit()
 
     def add(self, job):
+        job = dict(job)
+        job.setdefault("source_message_id", job.get("message_id"))
         self.db.execute("""INSERT INTO voice_jobs
-            (id,chat_id,user_id,file_id,unique_id,filename,size,message_id,status_id,caption,entities)
-            VALUES (:id,:chat_id,:user_id,:file_id,:unique_id,:filename,:size,:message_id,:status_id,:caption,:entities)""", job)
+            (id,chat_id,user_id,file_id,unique_id,filename,size,message_id,status_id,caption,entities,source_message_id)
+            VALUES (:id,:chat_id,:user_id,:file_id,:unique_id,:filename,:size,:message_id,:status_id,:caption,:entities,:source_message_id)""", job)
         self.db.commit()
 
     def select(self, key, chat, user, level):
@@ -129,6 +135,7 @@ async def options(update, context):
     rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
     rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
     rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
+    rows.append([InlineKeyboardButton("❌ Close", callback_data="voiceclose")])
     await update.effective_message.reply_text(f"Default encode level: {level} kbps", reply_markup=InlineKeyboardMarkup(rows))
 
 
@@ -151,13 +158,18 @@ async def callback(update, context):
     parts = (q.data or "").split(":")
     store = context.bot_data["voice_store"]
     chat = update.effective_chat.id
+    if parts[0] == "voiceclose":
+        await q.answer()
+        await q.delete_message()
+        return
     if parts[0] == "voicehelp":
         await q.answer()
         rows = list(keyboard("default", store.level(chat)).inline_keyboard)
         rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
         rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
         rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
-        await q.edit_message_text("Send an audio or video file to encode it as Opus. Reply to an encoded file with /again, /recaption or /delete.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="voicedelete:back")]]))
+        rows.append([InlineKeyboardButton("❌ Close", callback_data="voiceclose")])
+        await q.edit_message_text("Send an audio or video file to encode it as Opus. Use the /again and /delete commands shown in each output caption; /recaption is shown when Video's Specs is selected.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="voicedelete:back")]]))
         return
     if parts[0] == "deletefiles":
         await q.answer()
@@ -172,6 +184,7 @@ async def callback(update, context):
             rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
             rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
             rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
+            rows.append([InlineKeyboardButton("❌ Close", callback_data="voiceclose")])
             await q.edit_message_text("AnyVoice Options", reply_markup=InlineKeyboardMarkup(rows))
         else:
             # callback helper uses deletefiles: prefix only for its numeric suffix
@@ -187,6 +200,7 @@ async def callback(update, context):
             rows.append([InlineKeyboardButton("Captions Types", callback_data="voicecaption:menu")])
             rows.append([InlineKeyboardButton("Delete Files", callback_data="voicedelete:menu")])
             rows.append([InlineKeyboardButton("Help", callback_data="voicehelp:menu")])
+            rows.append([InlineKeyboardButton("❌ Close", callback_data="voiceclose")])
             await q.edit_message_text(f"Default encode level: {level} kbps", reply_markup=InlineKeyboardMarkup(rows))
         elif parts[1] in ("menu", "specs", "original", "none"):
             if parts[1] != "menu":
@@ -215,7 +229,7 @@ async def callback(update, context):
             await q.edit_message_text(f"⌛️ Waiting in queue... {level} kbps")
 
 
-async def receive(update, context, original=None):
+async def receive(update, context, original=None, source_message_id=None):
     if not await authorized(update, context):
         return
     msg = original or update.effective_message
@@ -228,13 +242,15 @@ async def receive(update, context, original=None):
     key = uuid.uuid4().hex[:16]
     status = await msg.reply_text("Choose the audio bitrate:", reply_markup=keyboard(f"job:{key}"))
     store = context.bot_data["voice_store"]
-    store.shared.remember_original_source(update.effective_chat.id, msg.message_id,
+    root_source_id = source_message_id or msg.message_id
+    store.shared.remember_original_source(update.effective_chat.id, root_source_id,
                                           update.effective_user.id)
     store.add(dict(id=key, chat_id=update.effective_chat.id, user_id=update.effective_user.id,
                    file_id=obj.file_id, unique_id=obj.file_unique_id,
                    filename=getattr(obj, "file_name", None), size=obj.file_size,
                    message_id=msg.message_id, status_id=status.message_id, caption=msg.caption,
-                   entities=json.dumps([e.to_dict() for e in (msg.caption_entities or [])])))
+                   entities=json.dumps([e.to_dict() for e in (msg.caption_entities or [])]),
+                   source_message_id=root_source_id))
     context.bot_data["wake"].set()
 
 
@@ -243,21 +259,24 @@ async def again_command(update, context):
         return
     message = update.effective_message
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
-    store = context.bot_data["voice_store"].shared
-    reply = message.reply_to_message
-    source_id = resolve_retry_source(store, chat_id, reply, user_id)
-    if source_id is None and reply and media(reply):
-        source_id = reply.message_id
+    args = getattr(context, "args", []) or []
+    if not args:
+        await message.reply_text("Use /again with the source ID shown in the encoded file caption.")
+        return
+    from delete_files import resolve_action_source
+    source_id = resolve_action_source(context.bot_data["voice_store"].shared,
+                                      chat_id, args[0], user_id)
     if source_id is None:
-        await message.reply_text("Original file not found. Reply to its message or send it again.")
+        await message.reply_text("Original file not found, or it does not belong to your account.")
         return
     try:
         original = await context.bot.forward_message(
             chat_id=chat_id, from_chat_id=chat_id, message_id=source_id)
     except TelegramError:
-        await message.reply_text("Could not forward the original file. Please send it again.")
+        await message.reply_text("Could not resend the original file. It may have been deleted.")
         return
-    await receive(update, context, original=original)
+    await receive(update, context, original=original, source_message_id=source_id)
+
 
 async def edit(app, row, text):
     try:
@@ -291,13 +310,17 @@ async def process(app, store, row):
         kwargs = dict(chat_id=row["chat_id"], reply_parameters=ReplyParameters(message_id=row["message_id"]),
                       read_timeout=300, write_timeout=300, connect_timeout=60)
         caption_type = store.caption_type(row["chat_id"])
-        if caption_type == "original" and row["caption"]:
-            kwargs["caption"] = row["caption"]
+        source_id = row.get("source_message_id") or row["message_id"]
+        action_caption = f"/again {source_id} · /delete {source_id}"
+        if caption_type == "specs":
+            kwargs["caption"] = f"Opus: {level} kbps\\n/again {source_id} · /recaption {source_id} · /delete {source_id}"
+        elif caption_type == "original" and row["caption"]:
+            kwargs["caption"] = row["caption"] + "\\n" + action_caption
             entities = json.loads(row["entities"] or "[]")
             if entities:
                 kwargs["caption_entities"] = [MessageEntity.de_json(e, app.bot) for e in entities]
-        elif caption_type == "specs":
-            kwargs["caption"] = f"Opus: {level} kbps\n/recaption · /delete"
+        else:
+            kwargs["caption"] = action_caption
         filename = Path(row["filename"] or "audio").stem + ".ogg"
         try:
             with output.open("rb") as f:
@@ -305,7 +328,8 @@ async def process(app, store, row):
         except TelegramError:
             with output.open("rb") as f:
                 sent = await app.bot.send_document(document=InputFile(f, filename=filename), **kwargs)
-    bind_output(store.shared, row["chat_id"], sent.message_id, row["message_id"], row["user_id"])
+    bind_output(store.shared, row["chat_id"], sent.message_id,
+                 row.get("source_message_id") or row["message_id"], row["user_id"])
     if caption_type == "specs":
         remember_output(store.shared, sent, row["user_id"], row["caption"],
                         json.loads(row["entities"] or "[]"))
@@ -347,9 +371,6 @@ async def init(app):
     app.bot_data["wake"] = asyncio.Event()
     await app.bot.set_my_commands([BotCommand("start", "Start AnyVoice"),
                                    BotCommand("options", "Default encode level"),
-                                   BotCommand("again", "Encode the replied-to file again"),
-                                   BotCommand("recaption", "Change output caption"),
-                                   BotCommand("delete", "Delete the replied-to output"),
                                    BotCommand("monthly", "Monthly Usage")])
     app.create_task(worker(app))
 

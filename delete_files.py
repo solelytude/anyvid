@@ -116,6 +116,21 @@ def resolve_retry_source(store, chat, message, owner):
     return None
 
 
+def resolve_action_source(store, chat, source_value, owner):
+    """Resolve an explicit source-message ID from a file caption, scoped to its owner."""
+    try:
+        source_id = int(str(source_value).strip())
+    except (TypeError, ValueError):
+        return None
+    if source_id <= 0:
+        return None
+    row = store._connection.execute(
+        "SELECT source_id FROM retry_sources WHERE chat_id=? AND message_id=? AND user_id=?",
+        (int(chat), source_id, int(owner)),
+    ).fetchone()
+    return row[0] if row and int(row[0]) == source_id else None
+
+
 def delete_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(str(n), callback_data=f"deletefiles:{n}")]
@@ -151,15 +166,12 @@ async def delete_command(update, context):
         return
     chat, owner = update.effective_chat.id, user.id
     db = store._connection
-    reply = msg.reply_to_message
-    if reply:
-        source = resolve_retry_source(store, chat, reply, owner)
-    else:
-        row = db.execute("SELECT source_id FROM retry_sources WHERE chat_id=? AND user_id=? "
-                         "AND message_id!=source_id ORDER BY rowid DESC LIMIT 1", (chat, owner)).fetchone()
-        source = row[0] if row else None
+    args = getattr(context, "args", []) or []
+    source = resolve_action_source(store, chat, args[0], owner) if args else None
+    if source is None and not args and msg.reply_to_message:
+        source = resolve_retry_source(store, chat, msg.reply_to_message, owner)
     if source is None:
-        await msg.reply_text("Encoded file not found. Reply to its message with /delete.")
+        await msg.reply_text("Original file not found. Use /delete with the source ID shown in the encoded file caption.")
         return
     ids = {source}
     ids.update(r[0] for r in db.execute(
