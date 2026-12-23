@@ -149,6 +149,10 @@ async def callback(update, context):
     parts = (q.data or "").split(":")
     store = context.bot_data["voice_store"]
     chat = update.effective_chat.id
+    if parts[0] == "deletefiles":
+        await q.answer()
+        await delete_files_callback(update, context, InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="voicedelete:back")]]))
+        return
     if parts[0] == "voicedelete":
         await q.answer()
         if len(parts) == 2 and parts[1] == "menu":
