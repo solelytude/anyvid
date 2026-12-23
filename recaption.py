@@ -32,6 +32,11 @@ async def recaption_command(update, context):
         await update.effective_message.reply_text("Access denied. This is a private bot.")
         return
     message = update.effective_message
+    store = context.bot_data["store"]
+    voice_store = context.bot_data.get("voice_store")
+    if (voice_store.caption_type(update.effective_chat.id) if voice_store else store.get_caption_type(update.effective_chat.id)) != "specs":
+        await message.reply_text("Recaption is available only when Video\'s Specs is selected in Captions Types.")
+        return
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
     reply = message.reply_to_message
     db = context.bot_data["store"]._connection
