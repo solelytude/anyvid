@@ -100,13 +100,13 @@ def clean_caption(caption, entities):
     """Remove @-prefixed tokens, adjusting Telegram UTF-16 entity offsets."""
     import re
     caption = caption or ""
-    spans = list(re.finditer(r"(?<!\\S)@\\S+", caption))
+    spans = list(re.finditer(r"(?<!\S)@\S+", caption))
     if not spans:
         return caption, entities
     def units(t):
         return len(t.encode("utf-16-le")) // 2
     ranges = [(units(caption[:m.start()]), units(caption[:m.end()])) for m in spans]
-    cleaned = re.sub(r"(?<!\\S)@\\S+", "", caption)
+    cleaned = re.sub(r"(?<!\S)@\S+", "", caption)
     adjusted = []
     for e in json.loads(entities or "[]"):
         start, end = e["offset"], e["offset"] + e["length"]
