@@ -1716,12 +1716,10 @@ async def process_video(pending, profile, status_message,
                         if original_entities:
                             caption_kwargs["caption_entities"] = original_entities
                 source_message_id = pending[7] if len(pending) > 7 and pending[7] else original_message.message_id
-                action_commands = "/again · /delete"
+                action_commands = f"/again {source_message_id} · /delete {source_message_id}"
                 if caption_type == "specs":
-                    action_commands = "/again · /recaption · /delete"
+                    action_commands = f"/again {source_message_id} · /recaption {source_message_id} · /delete {source_message_id}"
                 caption_kwargs["caption"] = (caption_kwargs.get("caption", "") + chr(10) + action_commands).strip()
-                from delete_files import action_keyboard
-                caption_kwargs["reply_markup"] = action_keyboard(source_message_id, caption_type == "specs")
                 filename = _output_filename(file_name)
                 try:
                     with output_path.open("rb") as output_file:
