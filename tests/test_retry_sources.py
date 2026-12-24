@@ -48,3 +48,10 @@ class RetrySourceTests(unittest.TestCase):
                          ["fileaction:again:300", "fileaction:recaption:300", "fileaction:delete:300"])
         self.assertEqual([b.text for b in action_keyboard(300, False).inline_keyboard[0]],
                          ["Again", "Delete"])
+
+    def test_clean_caption_mentions(self):
+        from recaption import clean_caption
+        import json
+        caption, entities = clean_caption("😀 @name hello", json.dumps([{"type":"bold","offset":9,"length":5}]))
+        self.assertEqual(caption, "😀  hello")
+        self.assertEqual(json.loads(entities)[0]["offset"], 4)

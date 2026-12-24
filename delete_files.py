@@ -234,3 +234,17 @@ async def file_action_callback(update, context, again_handler):
     proxy = SimpleNamespace(args=[str(source)], bot_data=context.bot_data,
                             bot=context.bot, application=context.application)
     await handlers[parts[1]](update, proxy)
+
+async def indexed_command(update, context, again_handler):
+    """Handle a clickable command such as /again_123 without a reply."""
+    import re
+    from types import SimpleNamespace
+    from recaption import recaption_command
+    msg = update.effective_message
+    match = re.fullmatch(r"/(again|recaption|delete)_([0-9]+)(?:@\w+)?", (msg.text or "").split()[0])
+    if not match:
+        return
+    handlers = {"again": again_handler, "recaption": recaption_command, "delete": delete_command}
+    proxy = SimpleNamespace(args=[match.group(2)], bot_data=context.bot_data,
+                            bot=context.bot, application=context.application)
+    await handlers[match.group(1)](update, proxy)

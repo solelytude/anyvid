@@ -75,6 +75,7 @@ async def recaption_command(update, context):
         await message.reply_text("Encoded file not found. Use /recaption with the source ID shown in the encoded file caption.")
         return
     file_id, kind, caption, entities = row
+    caption, entities = clean_caption(caption, entities)
     kwargs = dict(chat_id=chat_id, caption=caption or "",
                   reply_parameters=ReplyParameters(message_id=message.message_id),
                   read_timeout=300, write_timeout=300, connect_timeout=60)
@@ -92,7 +93,26 @@ async def recaption_command(update, context):
     from delete_files import bind_output
     store = context.bot_data["store"]
     if source_id is not None:
-        from delete_files import action_keyboard
-        await sent.edit_reply_markup(reply_markup=action_keyboard(source_id, True))
         bind_output(store, chat_id, sent.message_id, source_id, user_id)
     remember_output(store, sent, user_id, caption, json.loads(entities or "[]"))
+
+def clean_caption(caption, entities):
+    """Remove @-prefixed tokens, adjusting Telegram UTF-16 entity offsets."""
+    import re
+    caption = caption or ""
+    spans = list(re.finditer(r"(?<!\S)@\S+", caption))
+    if not spans:
+        return caption, entities
+    def units(t):
+        return len(t.encode("utf-16-le")) // 2
+    ranges = [(units(caption[:m.start()]), units(caption[:m.end()])) for m in spans]
+    cleaned = re.sub(r"(?<!\S)@\S+", "", caption)
+    adjusted = []
+    for e in json.loads(entities or "[]"):
+        start, end = e["offset"], e["offset"] + e["length"]
+        if any(start < b and end > a for a, b in ranges):
+            continue
+        e = dict(e)
+        e["offset"] -= sum(b-a for a,b in ranges if b <= start)
+        adjusted.append(e)
+    return cleaned, json.dumps(adjusted)
