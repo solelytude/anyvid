@@ -317,9 +317,9 @@ async def process(app, store, row):
                       read_timeout=300, write_timeout=300, connect_timeout=60)
         caption_type = store.caption_type(row["chat_id"])
         source_id = row.get("source_message_id") or row["message_id"]
-        action_caption = f"/again {source_id} · /delete {source_id}"
+        action_caption = f"/again_{source_id} · /delete_{source_id}"
         if caption_type == "specs":
-            kwargs["caption"] = f"Opus: {level} kbps\n/again {source_id} · /recaption {source_id} · /delete {source_id}"
+            kwargs["caption"] = f"Opus: {level} kbps\n/again_{source_id} · /recaption_{source_id} · /delete_{source_id}"
         elif caption_type == "original" and row["caption"]:
             kwargs["caption"] = row["caption"] + "\n" + action_caption
             entities = json.loads(row["entities"] or "[]")
@@ -388,6 +388,10 @@ def main():
                 get_updates_request=HTTPXRequest(read_timeout=40, write_timeout=30,
                                                  connect_timeout=15, pool_timeout=15))).post_init(init).build())
     app.add_handler(CommandHandler("captions_types", captions_types))
+    async def indexed_actions(update, context):
+        from delete_files import indexed_command
+        await indexed_command(update, context, again_command)
+    app.add_handler(MessageHandler(filters.Regex(r"^/(again|recaption|delete)_[0-9]+(?:@\w+)?(?:\s|$)"), indexed_actions))
     app.add_handler(CommandHandler("again", again_command))
     app.add_handler(CommandHandler("recaption", recaption_command))
     app.add_handler(CommandHandler("delete", delete_command))
