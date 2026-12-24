@@ -158,6 +158,10 @@ async def callback(update, context):
     parts = (q.data or "").split(":")
     store = context.bot_data["voice_store"]
     chat = update.effective_chat.id
+    if parts[0] == "fileaction":
+        from delete_files import file_action_callback
+        await file_action_callback(update, context, again_command)
+        return
     if parts[0] == "voiceclose":
         await q.answer()
         await q.delete_message()
@@ -260,12 +264,14 @@ async def again_command(update, context):
     message = update.effective_message
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
     args = getattr(context, "args", []) or []
-    if not args:
-        await message.reply_text("Use /again with the source ID shown in the encoded file caption.")
+    from delete_files import resolve_action_source, resolve_retry_source
+    store = context.bot_data["voice_store"].shared
+    source_id = (resolve_action_source(store, chat_id, args[0], user_id) if args else
+                 resolve_retry_source(store, chat_id, message.reply_to_message, user_id)
+                 if message.reply_to_message else None)
+    if source_id is None and not args:
+        await message.reply_text("Reply to the encoded file with /again, or use its Again button.")
         return
-    from delete_files import resolve_action_source
-    source_id = resolve_action_source(context.bot_data["voice_store"].shared,
-                                      chat_id, args[0], user_id)
     if source_id is None:
         await message.reply_text("Original file not found, or it does not belong to your account.")
         return
@@ -311,16 +317,18 @@ async def process(app, store, row):
                       read_timeout=300, write_timeout=300, connect_timeout=60)
         caption_type = store.caption_type(row["chat_id"])
         source_id = row.get("source_message_id") or row["message_id"]
-        action_caption = f"/again {source_id} · /delete {source_id}"
+        action_caption = "/again · /delete"
         if caption_type == "specs":
-            kwargs["caption"] = f"Opus: {level} kbps\\n/again {source_id} · /recaption {source_id} · /delete {source_id}"
+            kwargs["caption"] = f"Opus: {level} kbps\n/again · /recaption · /delete"
         elif caption_type == "original" and row["caption"]:
-            kwargs["caption"] = row["caption"] + "\\n" + action_caption
+            kwargs["caption"] = row["caption"] + "\n" + action_caption
             entities = json.loads(row["entities"] or "[]")
             if entities:
                 kwargs["caption_entities"] = [MessageEntity.de_json(e, app.bot) for e in entities]
         else:
             kwargs["caption"] = action_caption
+        from delete_files import action_keyboard
+        kwargs["reply_markup"] = action_keyboard(source_id, caption_type == "specs")
         filename = Path(row["filename"] or "audio").stem + ".ogg"
         try:
             with output.open("rb") as f:
