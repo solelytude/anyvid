@@ -40,3 +40,11 @@ class RetrySourceTests(unittest.TestCase):
             self.assertIsNone(resolve_action_source(store, 10, "not-an-id", 40))
             store.close()
 
+
+    def test_hidden_action_keyboard(self):
+        from delete_files import action_keyboard
+        buttons = action_keyboard(300, True).inline_keyboard[0]
+        self.assertEqual([b.callback_data for b in buttons],
+                         ["fileaction:again:300", "fileaction:recaption:300", "fileaction:delete:300"])
+        self.assertEqual([b.text for b in action_keyboard(300, False).inline_keyboard[0]],
+                         ["Again", "Delete"])
