@@ -92,5 +92,7 @@ async def recaption_command(update, context):
     from delete_files import bind_output
     store = context.bot_data["store"]
     if source_id is not None:
+        from delete_files import action_keyboard
+        await sent.edit_reply_markup(reply_markup=action_keyboard(source_id, True))
         bind_output(store, chat_id, sent.message_id, source_id, user_id)
     remember_output(store, sent, user_id, caption, json.loads(entities or "[]"))
