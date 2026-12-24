@@ -317,9 +317,9 @@ async def process(app, store, row):
                       read_timeout=300, write_timeout=300, connect_timeout=60)
         caption_type = store.caption_type(row["chat_id"])
         source_id = row.get("source_message_id") or row["message_id"]
-        action_caption = "/again · /delete"
+        action_caption = f"/again {source_id} · /delete {source_id}"
         if caption_type == "specs":
-            kwargs["caption"] = f"Opus: {level} kbps\n/again · /recaption · /delete"
+            kwargs["caption"] = f"Opus: {level} kbps\n/again {source_id} · /recaption {source_id} · /delete {source_id}"
         elif caption_type == "original" and row["caption"]:
             kwargs["caption"] = row["caption"] + "\n" + action_caption
             entities = json.loads(row["entities"] or "[]")
@@ -327,8 +327,6 @@ async def process(app, store, row):
                 kwargs["caption_entities"] = [MessageEntity.de_json(e, app.bot) for e in entities]
         else:
             kwargs["caption"] = action_caption
-        from delete_files import action_keyboard
-        kwargs["reply_markup"] = action_keyboard(source_id, caption_type == "specs")
         filename = Path(row["filename"] or "audio").stem + ".ogg"
         try:
             with output.open("rb") as f:
