@@ -205,3 +205,32 @@ async def delete_files_callback(update, context, back):
     await q.edit_message_text(f"Deleted {ok} bot message(s)." +
                               (f" Could not delete {failed}." if failed else ""),
                               reply_markup=delete_keyboard())
+
+def action_keyboard(source, specs):
+    actions = [("Again", "again")]
+    if specs:
+        actions.append(("Recaption", "recaption"))
+    actions.append(("Delete", "delete"))
+    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"fileaction:{action}:{source}")
+                                  for label, action in actions]])
+
+
+async def file_action_callback(update, context, again_handler):
+    from types import SimpleNamespace
+    from recaption import recaption_command
+    q = update.callback_query
+    store = context.bot_data.get("store")
+    user = update.effective_user
+    parts = (q.data or "").split(":")
+    if not store or not user or not store.is_allowed(user.id) or len(parts) != 3:
+        await q.answer("Access denied.", show_alert=True)
+        return
+    source = resolve_action_source(store, update.effective_chat.id, parts[2], user.id)
+    handlers = {"again": again_handler, "delete": delete_command, "recaption": recaption_command}
+    if source is None or parts[1] not in handlers:
+        await q.answer("Original file not found.", show_alert=True)
+        return
+    await q.answer()
+    proxy = SimpleNamespace(args=[str(source)], bot_data=context.bot_data,
+                            bot=context.bot, application=context.application)
+    await handlers[parts[1]](update, proxy)
