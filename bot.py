@@ -1740,7 +1740,7 @@ async def process_video(pending, profile, status_message,
                             read_timeout=300, write_timeout=300, connect_timeout=60)
                 bind_output(context.bot_data["store"], original_message.chat_id, sent.message_id,
                             pending[7] if len(pending) > 7 and pending[7] else original_message.message_id,
-                            pending[1])
+                            pending[1], context.bot.id)
                 if caption_type == "specs":
                     remember_output(context.bot_data["store"], sent, pending[1],
                                     original_message.caption, original_message.caption_entities)
