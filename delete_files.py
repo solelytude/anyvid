@@ -1,5 +1,6 @@
 """Track Telegram messages and delete only messages belonging to the requesting user."""
 import logging
+import os
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ExtBot
 from telegram.error import TelegramError, RetryAfter
@@ -99,11 +100,39 @@ class TrackingBot(ExtBot):
         return await self._track(super().forward_message, *a, **kw)
 
 
+def recover_legacy_history(bot_id, chat):
+    """Import old outgoing records only when this deployment has one bot.
+
+    The legacy table has no bot ID. With multiple bots, importing it could
+    delete a different bot's messages (or a user's message with the same ID).
+    """
+    if _store is None or not bot_id:
+        return
+    if os.getenv("ANYVOICE_BOT_TOKEN", "").strip():
+        return
+    db = _store._connection
+    db.execute("""INSERT OR IGNORE INTO bot_message_history
+        (bot_id, chat, message, owner, outgoing)
+        SELECT ?, chat, message, owner, 1 FROM deletion_messages
+        WHERE chat=? AND outgoing=1""", (bot_id, chat))
+    db.commit()
+
+
+def observe_bot_message(bot, message):
+    """Recover a bot-authored message exposed by a reply or callback."""
+    if not message or not getattr(message, "from_user", None):
+        return
+    if message.from_user.id != bot.id:
+        return
+    record_bot_message(bot.id, message.chat_id, message.message_id, None, True)
+
+
 async def observe(update, context):
     msg = update.effective_message
     if not msg or not update.effective_user or not update.effective_chat:
         return
     parent = msg.reply_to_message
+    observe_bot_message(context.bot, parent)
     record(update.effective_chat.id, msg.message_id, update.effective_user.id,
            parent.message_id if parent else None, False)
     record_bot_message(context.bot.id, update.effective_chat.id, msg.message_id,
@@ -259,6 +288,9 @@ async def delete_files_callback(update, context, back):
     if action not in ("10", "24", "50", "100"):
         return
     db = context.bot_data["store"]._connection
+    observe_bot_message(context.bot, q.message)
+    if update.effective_chat.type == "private":
+        recover_legacy_history(context.bot.id, chat)
     # In groups, only the user's own associated messages may be removed.
     private = update.effective_chat.type == "private"
     rows = db.execute("SELECT message FROM bot_message_history WHERE bot_id=? AND chat=? AND outgoing=1 "
