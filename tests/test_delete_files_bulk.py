@@ -27,7 +27,7 @@ class BulkDeleteTests(unittest.TestCase):
                 ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
                 asyncio.run(d.delete_files_callback(update, ctx, None))
                 self.assertEqual([c.kwargs["message_id"] for c in bot.delete_message.await_args_list],
-                                 list(range(119, 119-limit, -1)))
+                                 ([200] + list(range(119, 19, -1)))[:limit])
                 bot.delete_messages.assert_not_awaited()
                 self.assertIsNotNone(store._connection.execute(
                     "SELECT 1 FROM bot_message_history WHERE bot_id=11 AND chat=1 AND message=120").fetchone())
