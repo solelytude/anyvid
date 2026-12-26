@@ -12,7 +12,7 @@ from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup,
 from telegram.error import TelegramError
 from telegram.request import HTTPXRequest
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
-                          ContextTypes, MessageHandler, filters)
+                          ContextTypes, MessageHandler, TypeHandler, filters)
 
 import bot as shared
 from storage import SettingsStore
@@ -395,7 +395,7 @@ def main():
     app.add_handler(CommandHandler("again", again_command))
     app.add_handler(CommandHandler("recaption", recaption_command))
     app.add_handler(CommandHandler("delete", delete_command))
-    app.add_handler(MessageHandler(filters.ALL, observe), group=-1)
+    app.add_handler(TypeHandler(Update, observe), group=-1)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("options", options))
     app.add_handler(CommandHandler("monthly", shared.monthly_usage))
