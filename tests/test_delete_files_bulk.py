@@ -1,0 +1,71 @@
+import asyncio
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from telegram.error import BadRequest, RetryAfter
+from storage import SettingsStore
+import delete_files as d
+
+
+class BulkDeleteTests(unittest.TestCase):
+    def test_all_limits_and_private_scope(self):
+        for limit in (10, 24, 50, 100):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as tmp:
+                store = SettingsStore(tmp + "/db")
+                d.init_deletions(store)
+                for i in range(1, 121):
+                    d.record(1, i, None, outgoing=True)
+                d.record(1, 200, 7, outgoing=False)
+                d.record(2, 201, 7, outgoing=True)
+                bot = SimpleNamespace(delete_messages=AsyncMock(), delete_message=AsyncMock())
+                q = SimpleNamespace(data=f"deletefiles:{limit}", message=SimpleNamespace(message_id=120),
+                                    edit_message_text=AsyncMock())
+                update = SimpleNamespace(callback_query=q, effective_chat=SimpleNamespace(id=1, type="private"),
+                                         effective_user=SimpleNamespace(id=7))
+                ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
+                asyncio.run(d.delete_files_callback(update, ctx, None))
+                self.assertEqual(bot.delete_messages.await_args.kwargs["message_ids"],
+                                 list(range(119, 119-limit, -1)))
+                bot.delete_message.assert_not_awaited()
+                self.assertIsNotNone(store._connection.execute(
+                    "SELECT 1 FROM deletion_messages WHERE chat=1 AND message=120").fetchone())
+                self.assertIsNotNone(store._connection.execute(
+                    "SELECT 1 FROM deletion_messages WHERE chat=1 AND message=200").fetchone())
+                store.close()
+
+    def test_batch_failure_falls_back_and_keeps_failed_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SettingsStore(tmp + "/db")
+            d.init_deletions(store)
+            for i in (1, 2):
+                d.record(1, i, 7, outgoing=True)
+            async def delete_one(chat_id, message_id):
+                if message_id == 1:
+                    raise BadRequest("message can't be deleted")
+            bot = SimpleNamespace(delete_messages=AsyncMock(side_effect=BadRequest("batch failed")),
+                                  delete_message=AsyncMock(side_effect=delete_one))
+            self.assertEqual(asyncio.run(d.remove_ids(bot, 1, [1, 2], bulk=True)), (1, 1))
+            self.assertEqual(store._connection.execute(
+                "SELECT message FROM deletion_messages WHERE chat=1").fetchall(), [(1,)])
+            store.close()
+
+    def test_group_scope_and_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SettingsStore(tmp + "/db")
+            d.init_deletions(store)
+            d.record(1, 1, 7, outgoing=True)
+            d.record(1, 2, 8, outgoing=True)
+            d.record(1, 3, None, outgoing=True)
+            bot = SimpleNamespace(delete_messages=AsyncMock())
+            q = SimpleNamespace(data="deletefiles:10", message=SimpleNamespace(message_id=4),
+                                edit_message_text=AsyncMock())
+            update = SimpleNamespace(callback_query=q, effective_chat=SimpleNamespace(id=1, type="group"),
+                                     effective_user=SimpleNamespace(id=7))
+            ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
+            asyncio.run(d.delete_files_callback(update, ctx, None))
+            self.assertEqual(bot.delete_messages.await_args.kwargs["message_ids"], [1])
+            q.data = "deletefiles:back"
+            asyncio.run(d.delete_files_callback(update, ctx, "options"))
+            self.assertEqual(q.edit_message_text.await_args.kwargs["reply_markup"], "options")
+            store.close()
