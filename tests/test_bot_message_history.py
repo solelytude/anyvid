@@ -2,9 +2,15 @@ import asyncio
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from storage import SettingsStore
 import delete_files as d
+
+
+class FakeTrackingBot(d.TrackingBot):
+    @property
+    def id(self):
+        return 11
 
 
 class BotHistoryTests(unittest.TestCase):
@@ -14,10 +20,12 @@ class BotHistoryTests(unittest.TestCase):
             d.init_deletions(store)
             d.record_bot_message(11, 1, 5, 7, False)
             d.record_bot_message(22, 1, 6, 8, True)
-            async def send(**kwargs):
-                return SimpleNamespace(chat_id=1, message_id=6)
-            asyncio.run(d.TrackingBot._track(SimpleNamespace(id=11), send,
-                                              reply_parameters=SimpleNamespace(message_id=5)))
+            fake = object.__new__(FakeTrackingBot)
+            response = {"message_id": 6, "chat": {"id": 1}}
+            with patch.object(d.ExtBot, "_post", new=AsyncMock(return_value=response)):
+                asyncio.run(fake._post(
+                    "sendVideo", data={"chat_id": 1, "reply_parameters": {"message_id": 5}}
+                ))
             rows = store._connection.execute(
                 "SELECT bot_id, owner, outgoing FROM bot_message_history WHERE chat=1 AND message=6 ORDER BY bot_id"
             ).fetchall()
