@@ -306,9 +306,12 @@ async def delete_files_callback(update, context, back):
         recover_legacy_history(context.bot.id, chat)
     # In groups, only the user's own associated messages may be removed.
     private = update.effective_chat.type == "private"
-    rows = db.execute("SELECT message FROM bot_message_history WHERE bot_id=? AND chat=? AND outgoing=1 "
-                      "AND (owner=? OR ?=1) AND message!=? ORDER BY message DESC LIMIT ?",
-                      (context.bot.id, chat, owner, int(private), q.message.message_id, int(action))).fetchall()
+    rows = db.execute("SELECT message FROM bot_message_history WHERE bot_id=? AND chat=? "
+                      "AND message!=? AND ((outgoing=1 AND (owner=? OR ?=1)) "
+                      "OR (outgoing=0 AND owner=?)) "
+                      "ORDER BY message DESC LIMIT ?",
+                      (context.bot.id, chat, q.message.message_id, owner, int(private),
+                       owner, int(action))).fetchall()
     ok, failed = await remove_ids(context.bot, chat, [r[0] for r in rows], bulk=True)
     text = (f"Deleted {ok} bot message(s)." if rows else
             "No recorded bot messages found for this chat.")
