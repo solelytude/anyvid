@@ -54,54 +54,51 @@ def record_bot_message(bot_id, chat, message, owner=None, outgoing=False):
 
 
 class TrackingBot(ExtBot):
-    async def _track(self, method, *args, **kwargs):
-        result = await method(*args, **kwargs)
-        if _store is not None and getattr(result, "message_id", None):
-            chat = result.chat_id
-            reply = kwargs.get("reply_parameters")
-            parent = getattr(reply, "message_id", None) or kwargs.get("reply_to_message_id")
+    # Track all message-producing Bot API methods, including media albums and copies.
+    _MESSAGE_ENDPOINTS = {
+        "sendMessage", "sendPhoto", "sendAudio", "sendDocument", "sendVideo",
+        "sendAnimation", "sendVoice", "sendVideoNote", "sendMediaGroup",
+        "sendLocation", "sendVenue", "sendContact", "sendPoll", "sendDice",
+        "sendSticker", "copyMessage", "copyMessages", "forwardMessage",
+        "forwardMessages", "sendPaidMedia", "sendGame",
+    }
+
+    async def _post(self, endpoint, data=None, **kwargs):
+        result = await super()._post(endpoint, data=data, **kwargs)
+        if endpoint not in self._MESSAGE_ENDPOINTS or _store is None:
+            return result
+        payload = data or {}
+        reply = payload.get("reply_parameters")
+        parent = (getattr(reply, "message_id", None)
+                  or (reply.get("message_id") if isinstance(reply, dict) else None)
+                  or payload.get("reply_to_message_id"))
+        messages = result if isinstance(result, list) else [result]
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            message_id = message.get("message_id")
+            chat_data = message.get("chat") or {}
+            chat_id = chat_data.get("id") if isinstance(chat_data, dict) else None
+            if not message_id or not chat_id:
+                continue
             owner = None
             if parent:
                 row = _store._connection.execute(
-                    "SELECT owner FROM deletion_messages WHERE chat=? AND message=?",
-                    (chat, parent)).fetchone()
+                    "SELECT owner FROM bot_message_history WHERE bot_id=? AND chat=? AND message=?",
+                    (self.id, chat_id, parent),
+                ).fetchone()
                 if row:
                     owner = row[0]
                 if owner is None:
                     row = _store._connection.execute(
                         "SELECT user_id FROM retry_sources WHERE chat_id=? AND message_id=?",
-                        (chat, parent)).fetchone()
+                        (chat_id, parent),
+                    ).fetchone()
                     if row:
                         owner = row[0]
-            record(chat, result.message_id, owner, parent, True)
-            # Do not infer ownership from another bot's shared legacy records.
-            scoped_owner = None
-            if parent:
-                row = _store._connection.execute(
-                    "SELECT owner FROM bot_message_history WHERE bot_id=? AND chat=? AND message=?",
-                    (self.id, chat, parent)).fetchone()
-                if row:
-                    scoped_owner = row[0]
-            record_bot_message(self.id, chat, result.message_id, scoped_owner, True)
+            record(chat_id, message_id, owner, parent, True)
+            record_bot_message(self.id, chat_id, message_id, owner, True)
         return result
-
-    async def send_message(self, *a, **kw):
-        return await self._track(super().send_message, *a, **kw)
-
-    async def send_video(self, *a, **kw):
-        return await self._track(super().send_video, *a, **kw)
-
-    async def send_document(self, *a, **kw):
-        return await self._track(super().send_document, *a, **kw)
-
-    async def send_voice(self, *a, **kw):
-        return await self._track(super().send_voice, *a, **kw)
-
-    async def send_audio(self, *a, **kw):
-        return await self._track(super().send_audio, *a, **kw)
-
-    async def forward_message(self, *a, **kw):
-        return await self._track(super().forward_message, *a, **kw)
 
 
 def recover_legacy_history(bot_id, chat):
@@ -304,14 +301,10 @@ async def delete_files_callback(update, context, back):
     observe_bot_message(context.bot, q.message)
     if update.effective_chat.type == "private":
         recover_legacy_history(context.bot.id, chat)
-    # In groups, only the user's own associated messages may be removed.
-    private = update.effective_chat.type == "private"
+    # Include every recorded message in this chat; Telegram enforces delete permissions.
     rows = db.execute("SELECT message FROM bot_message_history WHERE bot_id=? AND chat=? "
-                      "AND message!=? AND ((outgoing=1 AND (owner=? OR ?=1)) "
-                      "OR (outgoing=0 AND owner=?)) "
-                      "ORDER BY message DESC LIMIT ?",
-                      (context.bot.id, chat, q.message.message_id, owner, int(private),
-                       owner, int(action))).fetchall()
+                      "AND message!=? ORDER BY message DESC LIMIT ?",
+                      (context.bot.id, chat, q.message.message_id, int(action))).fetchall()
     ok, failed = await remove_ids(context.bot, chat, [r[0] for r in rows], bulk=True)
     text = (f"Deleted {ok} bot message(s)." if rows else
             "No recorded bot messages found for this chat.")
