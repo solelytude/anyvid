@@ -31,7 +31,7 @@ class BulkDeleteTests(unittest.TestCase):
                 bot.delete_messages.assert_not_awaited()
                 self.assertIsNotNone(store._connection.execute(
                     "SELECT 1 FROM bot_message_history WHERE bot_id=11 AND chat=1 AND message=120").fetchone())
-                self.assertIsNotNone(store._connection.execute(
+                self.assertIsNone(store._connection.execute(
                     "SELECT 1 FROM bot_message_history WHERE bot_id=11 AND chat=1 AND message=200").fetchone())
                 store.close()
 
