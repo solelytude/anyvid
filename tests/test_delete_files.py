@@ -39,5 +39,5 @@ class DeleteFilesTests(unittest.TestCase):
             update = SimpleNamespace(callback_query=q, effective_chat=SimpleNamespace(id=1, type="private"), effective_user=SimpleNamespace(id=7))
             ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
             asyncio.run(d.delete_files_callback(update, ctx, None))
-            self.assertEqual({c.kwargs["message_id"] for c in bot.delete_message.await_args_list}, set(range(20, 30)))
+            self.assertEqual({c.kwargs["message_id"] for c in bot.delete_message.await_args_list}, ({40} | set(range(21, 30))))
             store.close()
