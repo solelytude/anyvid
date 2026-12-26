@@ -43,8 +43,12 @@ def record_bot_message(bot_id, chat, message, owner=None, outgoing=False):
     if _store is None or not bot_id or not chat or not message:
         return
     db = _store._connection
-    db.execute("""INSERT OR REPLACE INTO bot_message_history
-        (bot_id, chat, message, owner, outgoing) VALUES (?,?,?,?,?)""",
+    db.execute("""INSERT INTO bot_message_history
+        (bot_id, chat, message, owner, outgoing) VALUES (?,?,?,?,?)
+        ON CONFLICT(bot_id,chat,message) DO UPDATE SET
+        owner=CASE WHEN excluded.outgoing=1 THEN COALESCE(excluded.owner,bot_message_history.owner)
+                   ELSE bot_message_history.owner END,
+        outgoing=MAX(bot_message_history.outgoing,excluded.outgoing)""",
         (bot_id, chat, message, owner, int(outgoing)))
     db.commit()
 
@@ -136,6 +140,13 @@ async def observe(update, context):
     msg = update.effective_message
     if not msg or not update.effective_user or not update.effective_chat:
         return
+    # Callback queries expose the bot menu as effective_message; never relabel it as user input.
+    if getattr(update, "callback_query", None):
+        observe_bot_message(context.bot, msg)
+        return
+    if getattr(getattr(msg, "from_user", None), "id", None) == context.bot.id:
+        observe_bot_message(context.bot, msg)
+        return
     parent = msg.reply_to_message
     observe_bot_message(context.bot, parent)
     record(update.effective_chat.id, msg.message_id, update.effective_user.id,
@@ -144,10 +155,12 @@ async def observe(update, context):
                        update.effective_user.id, False)
 
 
-def bind_output(store, chat, output, source, owner):
+def bind_output(store, chat, output, source, owner, bot_id=None):
     store.remember_retry_source(chat, output, source, owner)
     record(chat, output, owner, source, True)
     record(chat, source, owner)
+    if bot_id is not None:
+        record_bot_message(bot_id, chat, output, owner, True)
 
 
 def resolve_retry_source(store, chat, message, owner):
@@ -235,7 +248,10 @@ async def remove_ids(bot, chat, ids, *, bulk=False):
     # messages were actually deleted. Use deleteMessage for each ID instead.
     for mid in ids:
         try:
-            await _delete_with_retry(bot.delete_message, chat_id=chat, message_id=mid)
+            accepted = await _delete_with_retry(bot.delete_message, chat_id=chat, message_id=mid)
+            if not accepted:
+                failed += 1
+                continue
         except TelegramError as exc:
             log.warning("Could not delete message %s in chat %s: %s", mid, chat, exc)
             failed += 1
@@ -258,6 +274,11 @@ async def delete_command(update, context):
     if source is None and not args and msg.reply_to_message:
         source = resolve_retry_source(store, chat, msg.reply_to_message, owner)
     if source is None:
+        # A reply to an old bot message is authoritative even when no history was saved.
+        replied = getattr(msg, "reply_to_message", None)
+        sender = getattr(replied, "from_user", None)
+        if not args and sender and sender.id == context.bot.id:
+            await remove_ids(context.bot, chat, [replied.message_id, msg.message_id])
         return
     ids = {source}
     ids.update(r[0] for r in db.execute(
