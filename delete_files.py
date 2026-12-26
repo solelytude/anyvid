@@ -2,7 +2,8 @@
 import logging
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ExtBot
-from telegram.error import TelegramError
+from telegram.error import TelegramError, RetryAfter
+import asyncio
 
 log = logging.getLogger(__name__)
 _store = None
@@ -138,20 +139,57 @@ def delete_keyboard():
     ] + [[InlineKeyboardButton("⬅️ Back", callback_data="deletefiles:back")]])
 
 
-async def remove_ids(bot, chat, ids):
-    removed = failed = 0
+def _forget_ids(chat, ids):
+    """Remove tracking only after Telegram accepts the deletion."""
     db = _store._connection
-    for mid in sorted(set(ids), reverse=True):
-        try:
-            await bot.delete_message(chat_id=chat, message_id=mid)
-        except TelegramError:
-            failed += 1
-            continue
+    for mid in ids:
         db.execute("DELETE FROM deletion_messages WHERE chat=? AND message=?", (chat, mid))
         db.execute("DELETE FROM recaption_outputs WHERE chat_id=? AND message_id=?", (chat, mid))
         db.execute("DELETE FROM retry_sources WHERE chat_id=? AND (message_id=? OR source_id=?)",
                    (chat, mid, mid))
-        db.commit()
+    db.commit()
+
+
+async def _delete_with_retry(method, **kwargs):
+    # Telegram may rate-limit a burst of deletes. Respect its requested delay.
+    for attempt in range(3):
+        try:
+            return await method(**kwargs)
+        except RetryAfter as exc:
+            if attempt == 2:
+                raise
+            delay = exc.retry_after
+            if hasattr(delay, "total_seconds"):
+                delay = delay.total_seconds()
+            await asyncio.sleep(float(delay) + 0.1)
+
+
+async def remove_ids(bot, chat, ids, *, bulk=False):
+    ids = sorted(set(ids), reverse=True)
+    removed = failed = 0
+    # Bot API deleteMessages accepts up to 100 IDs in one request. It also
+    # silently skips missing messages; success means the batch was accepted.
+    batch_method = getattr(bot, "delete_messages", None) if bulk else None
+    if batch_method:
+        remaining = []
+        for offset in range(0, len(ids), 100):
+            batch = ids[offset:offset + 100]
+            try:
+                await _delete_with_retry(batch_method, chat_id=chat, message_ids=batch)
+            except TelegramError:
+                log.warning("Batch deletion failed; trying individual messages", exc_info=True)
+                remaining.extend(batch)
+            else:
+                _forget_ids(chat, batch)
+                removed += len(batch)
+        ids = remaining
+    for mid in ids:
+        try:
+            await _delete_with_retry(bot.delete_message, chat_id=chat, message_id=mid)
+        except TelegramError:
+            failed += 1
+            continue
+        _forget_ids(chat, [mid])
         removed += 1
     return removed, failed
 
@@ -196,7 +234,7 @@ async def delete_files_callback(update, context, back):
     rows = db.execute("SELECT message FROM deletion_messages WHERE chat=? AND outgoing=1 "
                       "AND (owner=? OR ?=1) AND message!=? ORDER BY message DESC LIMIT ?",
                       (chat, owner, int(private), q.message.message_id, int(action))).fetchall()
-    ok, failed = await remove_ids(context.bot, chat, [r[0] for r in rows])
+    ok, failed = await remove_ids(context.bot, chat, [r[0] for r in rows], bulk=True)
     await q.edit_message_text(f"Deleted {ok} bot message(s)." +
                               (f" Could not delete {failed}." if failed else ""),
                               reply_markup=delete_keyboard())
