@@ -124,7 +124,12 @@ def observe_bot_message(bot, message):
         return
     if message.from_user.id != bot.id:
         return
-    record_bot_message(bot.id, message.chat_id, message.message_id, None, True)
+    db = _store._connection if _store is not None else None
+    if db is not None:
+        db.execute("""INSERT OR IGNORE INTO bot_message_history
+            (bot_id, chat, message, owner, outgoing) VALUES (?,?,?,?,1)""",
+            (bot.id, message.chat_id, message.message_id, None))
+        db.commit()
 
 
 async def observe(update, context):
@@ -297,7 +302,8 @@ async def delete_files_callback(update, context, back):
                       "AND (owner=? OR ?=1) AND message!=? ORDER BY message DESC LIMIT ?",
                       (context.bot.id, chat, owner, int(private), q.message.message_id, int(action))).fetchall()
     ok, failed = await remove_ids(context.bot, chat, [r[0] for r in rows], bulk=True)
-    await q.edit_message_text(f"Deleted {ok} bot message(s)." +
+    await q.edit_message_text((f"Deleted {ok} bot message(s)." if rows else
+                               "No recorded bot messages found for this chat.") +
                               (f" Could not delete {failed}." if failed else ""),
                               reply_markup=delete_keyboard())
 
