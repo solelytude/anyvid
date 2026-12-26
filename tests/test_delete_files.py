@@ -32,9 +32,9 @@ class DeleteFilesTests(unittest.TestCase):
             store = SettingsStore(tmp + "/db")
             d.init_deletions(store)
             for i in range(1, 31):
-                d.record(1, i, 7, outgoing=True)
-            d.record(1, 40, 7)
-            bot = SimpleNamespace(delete_message=AsyncMock())
+                d.record_bot_message(11, 1, i, 7, outgoing=True)
+            d.record_bot_message(11, 1, 40, 7)
+            bot = SimpleNamespace(id=11, delete_message=AsyncMock())
             q = SimpleNamespace(data="deletefiles:10", message=SimpleNamespace(message_id=30), edit_message_text=AsyncMock())
             update = SimpleNamespace(callback_query=q, effective_chat=SimpleNamespace(id=1, type="private"), effective_user=SimpleNamespace(id=7))
             ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
