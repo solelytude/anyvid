@@ -18,7 +18,7 @@ from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.request import HTTPXRequest
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
-                          ContextTypes, MessageHandler, filters)
+                          ContextTypes, MessageHandler, TypeHandler, filters)
 
 from encoder import EncodingError, encode_profile, passthrough_video, probe_video
 from file_cache import CACHE_DIR, CACHE_TTL_SECONDS, cleanup_expired_cache, get_cached_telegram_file
@@ -1914,7 +1914,7 @@ def main():
     application.add_handler(CommandHandler("again", again_command))
     application.add_handler(CommandHandler("recaption", recaption_command))
     application.add_handler(CommandHandler("delete", delete_command))
-    application.add_handler(MessageHandler(filters.ALL, observe), group=-1)
+    application.add_handler(TypeHandler(Update, observe), group=-1)
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("options", options_menu))
     application.add_handler(CommandHandler("help", help_menu))
