@@ -66,7 +66,7 @@ class BulkDeleteTests(unittest.TestCase):
                                      effective_user=SimpleNamespace(id=7))
             ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
             asyncio.run(d.delete_files_callback(update, ctx, None))
-            self.assertEqual(bot.delete_message.await_args.kwargs["message_id"], 1);
+            self.assertEqual([c.kwargs["message_id"] for c in bot.delete_message.await_args_list], [3, 2, 1]);
             q.data = "deletefiles:back"
             asyncio.run(d.delete_files_callback(update, ctx, "options"))
             self.assertEqual(q.edit_message_text.await_args.kwargs["reply_markup"], "options")
@@ -90,11 +90,10 @@ class BulkDeleteTests(unittest.TestCase):
             ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
             asyncio.run(d.delete_files_callback(update, ctx, None))
             deleted = {call.kwargs["message_id"] for call in bot.delete_message.await_args_list}
-            self.assertEqual(deleted, {10, 11, 12, 13})
-            self.assertNotIn(14, deleted)
+            self.assertEqual(deleted, {10, 11, 12, 13, 14})
             store.close()
 
-    def test_group_delete_includes_only_callers_uploads(self):
+    def test_group_delete_considers_all_chat_messages(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = SettingsStore(tmp + "/db")
             d.init_deletions(store)
@@ -109,6 +108,5 @@ class BulkDeleteTests(unittest.TestCase):
             ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
             asyncio.run(d.delete_files_callback(update, ctx, None))
             deleted = {call.kwargs["message_id"] for call in bot.delete_message.await_args_list}
-            self.assertEqual(deleted, {10, 11})
-            self.assertNotIn(12, deleted)
+            self.assertEqual(deleted, {10, 11, 12})
             store.close()
