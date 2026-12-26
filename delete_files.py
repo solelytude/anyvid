@@ -16,6 +16,11 @@ def init_deletions(store):
     db.execute("""CREATE TABLE IF NOT EXISTS deletion_messages (
         chat INTEGER, message INTEGER, owner INTEGER, parent INTEGER, outgoing INTEGER,
         PRIMARY KEY(chat,message))""")
+    # Bot API message IDs are scoped to a bot's chat. Both bots share this DB.
+    db.execute("""CREATE TABLE IF NOT EXISTS bot_message_history (
+        bot_id INTEGER NOT NULL, chat INTEGER NOT NULL, message INTEGER NOT NULL,
+        owner INTEGER, outgoing INTEGER NOT NULL,
+        PRIMARY KEY(bot_id, chat, message))""")
     db.execute("""CREATE TABLE IF NOT EXISTS recaption_outputs (
         chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
         file_id TEXT NOT NULL, kind TEXT NOT NULL, caption TEXT, entities TEXT,
@@ -29,6 +34,17 @@ def record(chat, message, owner, parent=None, outgoing=False):
     db = _store._connection
     db.execute("""INSERT OR REPLACE INTO deletion_messages VALUES (?,?,?,?,?)""",
                (chat, message, owner, parent, int(outgoing)))
+    db.commit()
+
+
+def record_bot_message(bot_id, chat, message, owner=None, outgoing=False):
+    """Keep separate histories for each bot, even when chat/message IDs overlap."""
+    if _store is None or not bot_id or not chat or not message:
+        return
+    db = _store._connection
+    db.execute("""INSERT OR REPLACE INTO bot_message_history
+        (bot_id, chat, message, owner, outgoing) VALUES (?,?,?,?,?)""",
+        (bot_id, chat, message, owner, int(outgoing)))
     db.commit()
 
 
@@ -53,6 +69,15 @@ class TrackingBot(ExtBot):
                     if row:
                         owner = row[0]
             record(chat, result.message_id, owner, parent, True)
+            # Do not infer ownership from another bot's shared legacy records.
+            scoped_owner = None
+            if parent:
+                row = _store._connection.execute(
+                    "SELECT owner FROM bot_message_history WHERE bot_id=? AND chat=? AND message=?",
+                    (self.id, chat, parent)).fetchone()
+                if row:
+                    scoped_owner = row[0]
+            record_bot_message(self.id, chat, result.message_id, scoped_owner, True)
         return result
 
     async def send_message(self, *a, **kw):
@@ -81,6 +106,8 @@ async def observe(update, context):
     parent = msg.reply_to_message
     record(update.effective_chat.id, msg.message_id, update.effective_user.id,
            parent.message_id if parent else None, False)
+    record_bot_message(context.bot.id, update.effective_chat.id, msg.message_id,
+                       update.effective_user.id, False)
 
 
 def bind_output(store, chat, output, source, owner):
@@ -139,10 +166,13 @@ def delete_keyboard():
     ] + [[InlineKeyboardButton("⬅️ Back", callback_data="deletefiles:back")]])
 
 
-def _forget_ids(chat, ids):
+def _forget_ids(chat, ids, bot_id=None):
     """Remove tracking only after Telegram accepts the deletion."""
     db = _store._connection
     for mid in ids:
+        if bot_id is not None:
+            db.execute("DELETE FROM bot_message_history WHERE bot_id=? AND chat=? AND message=?",
+                       (bot_id, chat, mid))
         db.execute("DELETE FROM deletion_messages WHERE chat=? AND message=?", (chat, mid))
         db.execute("DELETE FROM recaption_outputs WHERE chat_id=? AND message_id=?", (chat, mid))
         db.execute("DELETE FROM retry_sources WHERE chat_id=? AND (message_id=? OR source_id=?)",
@@ -180,7 +210,7 @@ async def remove_ids(bot, chat, ids, *, bulk=False):
                 log.warning("Batch deletion failed; trying individual messages", exc_info=True)
                 remaining.extend(batch)
             else:
-                _forget_ids(chat, batch)
+                _forget_ids(chat, batch, getattr(bot, "id", None))
                 removed += len(batch)
         ids = remaining
     for mid in ids:
@@ -189,7 +219,7 @@ async def remove_ids(bot, chat, ids, *, bulk=False):
         except TelegramError:
             failed += 1
             continue
-        _forget_ids(chat, [mid])
+        _forget_ids(chat, [mid], getattr(bot, "id", None))
         removed += 1
     return removed, failed
 
@@ -231,9 +261,9 @@ async def delete_files_callback(update, context, back):
     db = context.bot_data["store"]._connection
     # In groups, only the user's own associated messages may be removed.
     private = update.effective_chat.type == "private"
-    rows = db.execute("SELECT message FROM deletion_messages WHERE chat=? AND outgoing=1 "
+    rows = db.execute("SELECT message FROM bot_message_history WHERE bot_id=? AND chat=? AND outgoing=1 "
                       "AND (owner=? OR ?=1) AND message!=? ORDER BY message DESC LIMIT ?",
-                      (chat, owner, int(private), q.message.message_id, int(action))).fetchall()
+                      (context.bot.id, chat, owner, int(private), q.message.message_id, int(action))).fetchall()
     ok, failed = await remove_ids(context.bot, chat, [r[0] for r in rows], bulk=True)
     await q.edit_message_text(f"Deleted {ok} bot message(s)." +
                               (f" Could not delete {failed}." if failed else ""),

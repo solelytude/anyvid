@@ -15,10 +15,11 @@ class BulkDeleteTests(unittest.TestCase):
                 store = SettingsStore(tmp + "/db")
                 d.init_deletions(store)
                 for i in range(1, 121):
-                    d.record(1, i, None, outgoing=True)
-                d.record(1, 200, 7, outgoing=False)
-                d.record(2, 201, 7, outgoing=True)
-                bot = SimpleNamespace(delete_messages=AsyncMock(), delete_message=AsyncMock())
+                    d.record_bot_message(11, 1, i, None, outgoing=True)
+                d.record_bot_message(11, 1, 200, 7, outgoing=False)
+                d.record_bot_message(11, 2, 201, 7, outgoing=True)
+                d.record_bot_message(22, 1, 250, 7, outgoing=True)
+                bot = SimpleNamespace(id=11, delete_messages=AsyncMock(), delete_message=AsyncMock())
                 q = SimpleNamespace(data=f"deletefiles:{limit}", message=SimpleNamespace(message_id=120),
                                     edit_message_text=AsyncMock())
                 update = SimpleNamespace(callback_query=q, effective_chat=SimpleNamespace(id=1, type="private"),
@@ -29,9 +30,9 @@ class BulkDeleteTests(unittest.TestCase):
                                  list(range(119, 119-limit, -1)))
                 bot.delete_message.assert_not_awaited()
                 self.assertIsNotNone(store._connection.execute(
-                    "SELECT 1 FROM deletion_messages WHERE chat=1 AND message=120").fetchone())
+                    "SELECT 1 FROM bot_message_history WHERE bot_id=11 AND chat=1 AND message=120").fetchone())
                 self.assertIsNotNone(store._connection.execute(
-                    "SELECT 1 FROM deletion_messages WHERE chat=1 AND message=200").fetchone())
+                    "SELECT 1 FROM bot_message_history WHERE bot_id=11 AND chat=1 AND message=200").fetchone())
                 store.close()
 
     def test_batch_failure_falls_back_and_keeps_failed_records(self):
@@ -54,10 +55,10 @@ class BulkDeleteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = SettingsStore(tmp + "/db")
             d.init_deletions(store)
-            d.record(1, 1, 7, outgoing=True)
-            d.record(1, 2, 8, outgoing=True)
-            d.record(1, 3, None, outgoing=True)
-            bot = SimpleNamespace(delete_messages=AsyncMock())
+            d.record_bot_message(11, 1, 1, 7, outgoing=True)
+            d.record_bot_message(11, 1, 2, 8, outgoing=True)
+            d.record_bot_message(11, 1, 3, None, outgoing=True)
+            bot = SimpleNamespace(id=11, delete_messages=AsyncMock())
             q = SimpleNamespace(data="deletefiles:10", message=SimpleNamespace(message_id=4),
                                 edit_message_text=AsyncMock())
             update = SimpleNamespace(callback_query=q, effective_chat=SimpleNamespace(id=1, type="group"),
