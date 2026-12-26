@@ -29,7 +29,7 @@ class BotHistoryTests(unittest.TestCase):
                                      effective_user=SimpleNamespace(id=7))
             ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
             asyncio.run(d.delete_files_callback(update, ctx, None))
-            self.assertEqual(bot.delete_message.await_args.kwargs["message_id"], 6)
+            self.assertEqual({call.kwargs["message_id"] for call in bot.delete_message.await_args_list}, {5, 6})
             self.assertEqual(store._connection.execute(
                 "SELECT outgoing FROM bot_message_history WHERE bot_id=22 AND chat=1 AND message=6"
             ).fetchone(), (1,))
