@@ -44,6 +44,7 @@ class BulkDeleteTests(unittest.TestCase):
             async def delete_one(chat_id, message_id):
                 if message_id == 1:
                     raise BadRequest("message can't be deleted")
+                return True
             bot = SimpleNamespace(delete_messages=AsyncMock(side_effect=BadRequest("batch failed")),
                                   delete_message=AsyncMock(side_effect=delete_one))
             self.assertEqual(asyncio.run(d.remove_ids(bot, 1, [1, 2], bulk=True)), (1, 1))
