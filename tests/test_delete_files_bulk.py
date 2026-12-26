@@ -26,16 +26,16 @@ class BulkDeleteTests(unittest.TestCase):
                                          effective_user=SimpleNamespace(id=7))
                 ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
                 asyncio.run(d.delete_files_callback(update, ctx, None))
-                self.assertEqual(bot.delete_messages.await_args.kwargs["message_ids"],
+                self.assertEqual([c.kwargs["message_id"] for c in bot.delete_message.await_args_list],
                                  list(range(119, 119-limit, -1)))
-                bot.delete_message.assert_not_awaited()
+                bot.delete_messages.assert_not_awaited()
                 self.assertIsNotNone(store._connection.execute(
                     "SELECT 1 FROM bot_message_history WHERE bot_id=11 AND chat=1 AND message=120").fetchone())
                 self.assertIsNotNone(store._connection.execute(
                     "SELECT 1 FROM bot_message_history WHERE bot_id=11 AND chat=1 AND message=200").fetchone())
                 store.close()
 
-    def test_batch_failure_falls_back_and_keeps_failed_records(self):
+    def test_individual_failure_keeps_failed_records(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = SettingsStore(tmp + "/db")
             d.init_deletions(store)
@@ -58,14 +58,14 @@ class BulkDeleteTests(unittest.TestCase):
             d.record_bot_message(11, 1, 1, 7, outgoing=True)
             d.record_bot_message(11, 1, 2, 8, outgoing=True)
             d.record_bot_message(11, 1, 3, None, outgoing=True)
-            bot = SimpleNamespace(id=11, delete_messages=AsyncMock())
+            bot = SimpleNamespace(id=11, delete_messages=AsyncMock(), delete_message=AsyncMock())
             q = SimpleNamespace(data="deletefiles:10", message=SimpleNamespace(message_id=4),
                                 edit_message_text=AsyncMock())
             update = SimpleNamespace(callback_query=q, effective_chat=SimpleNamespace(id=1, type="group"),
                                      effective_user=SimpleNamespace(id=7))
             ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
             asyncio.run(d.delete_files_callback(update, ctx, None))
-            self.assertEqual(bot.delete_messages.await_args.kwargs["message_ids"], [1])
+            self.assertEqual(bot.delete_message.await_args.kwargs["message_id"], 1);
             q.data = "deletefiles:back"
             asyncio.run(d.delete_files_callback(update, ctx, "options"))
             self.assertEqual(q.edit_message_text.await_args.kwargs["reply_markup"], "options")

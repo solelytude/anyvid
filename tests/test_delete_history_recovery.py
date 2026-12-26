@@ -23,7 +23,7 @@ class HistoryRecoveryTests(unittest.TestCase):
                                      effective_user=SimpleNamespace(id=7))
             ctx = SimpleNamespace(bot=bot, bot_data={"store": store})
             asyncio.run(d.delete_files_callback(update, ctx, None))
-            self.assertEqual(bot.delete_messages.await_args.kwargs["message_ids"], [10])
+            self.assertEqual(bot.delete_message.await_args.kwargs["message_id"], 10)
             store.close()
 
     def test_multiple_bots_do_not_import_ambiguous_history(self):
