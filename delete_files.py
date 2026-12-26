@@ -231,26 +231,13 @@ async def _delete_with_retry(method, **kwargs):
 async def remove_ids(bot, chat, ids, *, bulk=False):
     ids = sorted(set(ids), reverse=True)
     removed = failed = 0
-    # Bot API deleteMessages accepts up to 100 IDs in one request. It also
-    # silently skips missing messages; success means the batch was accepted.
-    batch_method = getattr(bot, "delete_messages", None) if bulk else None
-    if batch_method:
-        remaining = []
-        for offset in range(0, len(ids), 100):
-            batch = ids[offset:offset + 100]
-            try:
-                await _delete_with_retry(batch_method, chat_id=chat, message_ids=batch)
-            except TelegramError:
-                log.warning("Batch deletion failed; trying individual messages", exc_info=True)
-                remaining.extend(batch)
-            else:
-                _forget_ids(chat, batch, getattr(bot, "id", None))
-                removed += len(batch)
-        ids = remaining
+    # deleteMessages silently skips missing IDs, so it cannot confirm how many
+    # messages were actually deleted. Use deleteMessage for each ID instead.
     for mid in ids:
         try:
             await _delete_with_retry(bot.delete_message, chat_id=chat, message_id=mid)
-        except TelegramError:
+        except TelegramError as exc:
+            log.warning("Could not delete message %s in chat %s: %s", mid, chat, exc)
             failed += 1
             continue
         _forget_ids(chat, [mid], getattr(bot, "id", None))
@@ -302,10 +289,12 @@ async def delete_files_callback(update, context, back):
                       "AND (owner=? OR ?=1) AND message!=? ORDER BY message DESC LIMIT ?",
                       (context.bot.id, chat, owner, int(private), q.message.message_id, int(action))).fetchall()
     ok, failed = await remove_ids(context.bot, chat, [r[0] for r in rows], bulk=True)
-    await q.edit_message_text((f"Deleted {ok} bot message(s)." if rows else
-                               "No recorded bot messages found for this chat.") +
-                              (f" Could not delete {failed}." if failed else ""),
-                              reply_markup=delete_keyboard())
+    text = (f"Deleted {ok} bot message(s)." if rows else
+            "No recorded bot messages found for this chat.")
+    if failed:
+        text += (f" Could not delete {failed}. Telegram may restrict deletion "
+                 "of older or unavailable messages.")
+    await q.edit_message_text(text, reply_markup=delete_keyboard())
 
 def action_keyboard(source, specs):
     actions = [("Again", "again")]
