@@ -14,7 +14,7 @@ class BotHistoryTests(unittest.TestCase):
             d.init_deletions(store)
             d.record_bot_message(11, 1, 5, 7, False)
             d.record_bot_message(22, 1, 6, 8, True)
-            async def send():
+            async def send(**kwargs):
                 return SimpleNamespace(chat_id=1, message_id=6)
             asyncio.run(d.TrackingBot._track(SimpleNamespace(id=11), send,
                                               reply_parameters=SimpleNamespace(message_id=5)))
