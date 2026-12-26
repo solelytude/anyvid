@@ -161,8 +161,6 @@ async def delete_command(update, context):
     store = context.bot_data.get("store")
     user = update.effective_user
     if not store or not user or not store.is_allowed(user.id):
-        if msg:
-            await msg.reply_text("Access denied. This is a private bot.")
         return
     chat, owner = update.effective_chat.id, user.id
     db = store._connection
@@ -171,7 +169,6 @@ async def delete_command(update, context):
     if source is None and not args and msg.reply_to_message:
         source = resolve_retry_source(store, chat, msg.reply_to_message, owner)
     if source is None:
-        await msg.reply_text("Original file not found. Use /delete with the source ID shown in the encoded file caption.")
         return
     ids = {source}
     ids.update(r[0] for r in db.execute(
@@ -182,8 +179,6 @@ async def delete_command(update, context):
         "SELECT message FROM deletion_messages WHERE chat=? AND parent=?", (chat, source)))
     ids.add(msg.message_id)
     ok, failed = await remove_ids(context.bot, chat, ids)
-    if failed:
-        await context.bot.send_message(chat, f"Deleted {ok}; could not delete {failed} message(s).")
 
 
 async def delete_files_callback(update, context, back):
