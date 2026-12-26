@@ -335,7 +335,7 @@ async def process(app, store, row):
             with output.open("rb") as f:
                 sent = await app.bot.send_document(document=InputFile(f, filename=filename), **kwargs)
     bind_output(store.shared, row["chat_id"], sent.message_id,
-                 row.get("source_message_id") or row["message_id"], row["user_id"])
+                 row.get("source_message_id") or row["message_id"], row["user_id"], app.bot.id)
     if caption_type == "specs":
         remember_output(store.shared, sent, row["user_id"], row["caption"],
                         json.loads(row["entities"] or "[]"))
