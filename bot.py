@@ -1768,18 +1768,11 @@ async def process_video(pending, profile, status_message,
 
 async def post_init(application: Application):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    # BOT_ADMIN_IDS is preferred. For the first upgrade, if it is not set,
-    # the first ID in the existing ALLOWED_USER_IDS list becomes the administrator.
+    # Railway configuration takes precedence; use the parent bot's administrator
+    # ID as a safe default when BOT_ADMIN_IDS is absent or empty.
     global USER_STORE, ADMIN_USER_IDS
     configured_admins = _parse_allowed_user_ids(os.getenv("BOT_ADMIN_IDS", ""))
-    first_legacy_id = next(
-        (int(item.strip()) for item in os.getenv("ALLOWED_USER_IDS", "").split(",")
-         if item.strip().isdigit() and int(item.strip()) > 0),
-        None,
-    )
-    admin_ids = configured_admins or (
-        frozenset({first_legacy_id}) if first_legacy_id else frozenset()
-    )
+    admin_ids = configured_admins or frozenset({1159022476})
     ADMIN_USER_IDS = admin_ids
     USER_STORE = SettingsStore(
         str(DATABASE_PATH), initial_user_ids=ALLOWED_USER_IDS,
