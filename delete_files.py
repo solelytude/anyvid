@@ -150,6 +150,9 @@ async def observe(update, context):
            parent.message_id if parent else None, False)
     record_bot_message(context.bot.id, update.effective_chat.id, msg.message_id,
                        update.effective_user.id, False)
+    log.debug("Tracked incoming Telegram message bot=%s chat=%s message=%s user=%s",
+              context.bot.id, update.effective_chat.id, msg.message_id,
+              update.effective_user.id)
 
 
 def bind_output(store, chat, output, source, owner, bot_id=None):
@@ -305,6 +308,8 @@ async def delete_files_callback(update, context, back):
     rows = db.execute("SELECT message FROM bot_message_history WHERE bot_id=? AND chat=? "
                       "AND message!=? ORDER BY message DESC LIMIT ?",
                       (context.bot.id, chat, q.message.message_id, int(action))).fetchall()
+    log.info("Delete Files request bot=%s chat=%s limit=%s candidates=%s",
+             context.bot.id, chat, action, len(rows))
     ok, failed = await remove_ids(context.bot, chat, [r[0] for r in rows], bulk=True)
     text = (f"Deleted {ok} bot message(s)." if rows else
             "No recorded bot messages found for this chat.")
